@@ -120,7 +120,7 @@ services:
   # ---- Dev tools --------------------------------------------------------------
 
   {{PROJECT}}-log-tailer:
-    image: alpine:3.24.4
+    image: alpine:3.25.0
     container_name: {{PROJECT}}-log-tailer
     restart: unless-stopped
     logging: *logging
