@@ -1,0 +1,45 @@
+# Makes a server's deploy/ match the chosen branch or tag, then renders and reloads Caddy
+# there, without releasing anything (deploy/README.md, "Deploying"). Every deploy also
+# does this first; this workflow is for a change to deploy/ alone.
+#
+#   Actions -> sync-deploy -> Run workflow: pick the server, and the branch or tag.
+#
+# It uses the deploy environment's DEPLOY_* settings, as deploy.yml does, and shares its
+# concurrency group, so it never runs alongside a deploy to the same server.
+name: sync-deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: the server
+        type: choice
+        options: [staging-deploy, production-deploy]
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  DEPLOY_DIR: ${{ vars.DEPLOY_DIR || 'deploy' }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Sync deploy/ to the server
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash "$DEPLOY_DIR/ci/deploy.sh" sync

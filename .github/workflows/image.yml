@@ -5,6 +5,9 @@
 #   release published     environment `production`  ->  <IMAGE>:<release tag>
 #   pull request          no environment            ->  built and checked, never pushed
 #
+# A published image then goes live: deploy.yml puts a staging image on the
+# `staging-deploy` server and a release on the `production-deploy` server.
+#
 # The template repository has no Magento code: there the `shop` job finds no
 # <MAGENTO_ROOT>/composer.json, and both builds are skipped. In a shop they run.
 #
@@ -109,6 +112,9 @@ jobs:
     concurrency:
       group: image-${{ github.event_name == 'release' && 'production' || 'staging' }}
       cancel-in-progress: false
+    outputs:
+      # The one tag this run pushed, e.g. user/myshop:abc1234.
+      image: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
     steps:
       - uses: actions/checkout@v7
 
@@ -187,3 +193,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=registry,ref=${{ vars.IMAGE }}:buildcache
           cache-to: type=registry,ref=${{ vars.IMAGE }}:buildcache,mode=max
+
+  # The image just published goes live on its server.
+  deploy:
+    needs: publish
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: ${{ github.event_name == 'release' && 'production-deploy' || 'staging-deploy' }}
+      image: ${{ needs.publish.outputs.image }}

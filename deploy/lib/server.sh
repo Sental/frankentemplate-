@@ -125,6 +125,21 @@ EOF
     systemctl enable --now docker
 }
 
+# rsync: CI's sync of deploy/ runs it at both ends.
+server_rsync() {
+    if command -v rsync >/dev/null 2>&1; then
+        info "rsync: present"
+        return 0
+    fi
+    if [ "${STACK_ONLY:-0}" = "1" ]; then
+        server_need "rsync (CI syncs deploy/ to this server with it)"
+        return 0
+    fi
+    info "installing rsync"
+    apt-get update -q
+    apt-get install -y -q rsync
+}
+
 # vm.max_map_count for OpenSearch, persisted in /etc/sysctl.d.
 server_sysctl() {
     local current
@@ -220,4 +235,35 @@ server_data_dirs() {
     install -d -m 0750 -o 999 -g 999 "$data/mysql"
     install -d -m 2775 -o 33 -g 33 "$data/media" "$data/var"
     info "data directories under $data: present"
+}
+
+# server_stack_owner USER DATA_DIR: hands the deploy user what CI's deploy writes as that
+# user. The sync replaces deploy/; bin/render renames new files into the stack root and
+# .stack/, reads .stack/opensearch/hashes.env and rewrites .env; bin/release writes .env,
+# .stack/release and the snapshots. Membership of the docker group already makes the user
+# root's equal on this host, so this grants nothing new. Two things keep their owners:
+# OpenSearch's certificates and CA key, which OpenSearch's uid reads, and the data
+# directories (MariaDB's and www-data's). setup runs this last, because its own renders,
+# as root, replace files with root's.
+server_stack_owner() {
+    local user=$1 data=$2 stack="$STACK_ROOT/.stack" path
+    if [ "$DEPLOY_DIR" != "$STACK_ROOT/deploy" ]; then
+        warn "this stack runs $DEPLOY_DIR, but CI's deploy syncs $STACK_ROOT/deploy: keep deploy/ inside the project root"
+    fi
+    if [ "$(id -u)" -ne 0 ]; then
+        if [ "$(id -un)" != "$user" ]; then
+            warn "the stack's files stay yours (not root, so nothing is handed over): CI deploys as '$user', and its bin/render and bin/release need to write .env, .stack/ and deploy/"
+        fi
+        return 0
+    fi
+    install -d -m 0700 -o "$user" -g "$user" "$data/snapshots"
+    install -d -m 0755 -o "$user" -g "$user" "$stack/release"
+    chown "$user:$user" "$STACK_ROOT" "$stack" "$ENV_FILE"
+    for path in "$STACK_ROOT"/compose*.yaml "$stack/opensearch/hashes.env"; do
+        if [ -e "$path" ]; then chown "$user:$user" "$path"; fi
+    done
+    for path in "$STACK_ROOT/deploy" "$stack/caddy" "$stack/varnish" "$stack/opensearch/security" "$stack/release"; do
+        if [ -e "$path" ]; then chown -R "$user:$user" "$path"; fi
+    done
+    info "handed to '$user' for CI's deploy: the project root, .env, the compose files, deploy/, .stack/ except OpenSearch's certificates, and $data/snapshots"
 }

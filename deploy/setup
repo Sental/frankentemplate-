@@ -96,8 +96,8 @@ usage_server() {
 deploy/setup server: a staging or production server, as root.
 
 It checks, and installs only if missing: Docker Engine with the compose and buildx plugins
-(from Docker's apt repository), vm.max_map_count, the deploy user, and ufw (SSH allowed
-before it's enabled). Then it fills .env, creates the data directories, generates the
+(from Docker's apt repository), rsync, vm.max_map_count, the deploy user, and ufw (SSH
+allowed before it's enabled). Then it fills .env, creates the data directories, generates the
 OpenSearch certificates, imports the database, and starts the stack as the blue colour.
 
 Run it from the project root on the server, e.g. /opt/<project>, with deploy/ inside it.
@@ -118,7 +118,9 @@ Options:
   --repair               an import that didn't finish: drop it and load the dump again, without
                          asking (in a terminal, setup asks)
   --secrets FILE         start from a SOPS-encrypted .env (deploy/secrets/<env>.env); needs the age key
-  --deploy-user USER     the user CI deploys as (default deploy)
+  --deploy-user USER     the user CI deploys as (default deploy). setup hands it the project
+                         root's files, except OpenSearch's certificates and the data
+                         directories, so it can run bin/render and bin/release
   --deploy-key FILE      a public key to add to that user's authorized_keys
   --stack-only           install nothing: check the prerequisites, list any that are missing, and
                          set up only the stack. Doesn't need root, if you're in the docker group.
@@ -474,6 +476,7 @@ setup_server() {
     [ "$STACK_ONLY" = "1" ] || server_require_root
 
     server_docker
+    server_rsync
     server_sysctl
     server_deploy_user "$DEPLOY_USER" "$DEPLOY_KEY"
     server_firewall
@@ -487,11 +490,22 @@ setup_server() {
     env_init
     [ -n "$PROJECT_OPT" ] && env_set PROJECT_NAME "$PROJECT_OPT"
     project >/dev/null
+    # A .env that isn't a server's yet (new from .env.example, or dev's) binds to 127.0.0.1,
+    # which nothing outside this server can reach, so it gets all addresses. A server's .env
+    # keeps its value: a tunnel, or one of several addresses, is a deliberate choice that a
+    # re-run mustn't undo. --set overrides both.
+    local bind_from="kept from .env" bind pair
+    case "$(env_get STACK_ENV)" in
+        staging|production) ;;
+        *)
+            env_set BIND_ADDRESS 0.0.0.0
+            bind_from="set now, as this .env wasn't a server's yet"
+            ;;
+    esac
     env_set STACK_ENV "$SERVER_ENV"
     [ -n "$DOMAIN_OPT" ] && env_set STORE_DOMAIN "$DOMAIN_OPT"
     [ -n "$ALIASES_OPT" ] && env_set STORE_ALIASES "$ALIASES_OPT"
     [ -n "$ACME_OPT" ] && env_set ACME_EMAIL "$ACME_OPT"
-    env_set BIND_ADDRESS 0.0.0.0
     env_default HTTP_PORT 80
     env_default HTTPS_PORT 443
     env_set MAGE_MODE production
@@ -508,6 +522,20 @@ setup_server() {
         env_set APP_IMAGE_ACTIVE "$IMAGE_OPT"
     fi
     env_apply_sets "${SETS[@]}"
+    for pair in "${SETS[@]}"; do
+        case "$pair" in BIND_ADDRESS=*) bind_from="from --set" ;; esac
+    done
+    # A server bound to loopback only answers its own smoke check (which connects to
+    # BIND_ADDRESS) while nobody else can reach it, so that gets a warning.
+    bind=$(env_get BIND_ADDRESS)
+    case "$bind" in
+        127.*|::1|localhost)
+            warn "Caddy listens on $bind only (BIND_ADDRESS, $bind_from): nothing outside this server can reach the store, unless a tunnel leads to it. --set BIND_ADDRESS=0.0.0.0 opens it to all addresses" ;;
+        ""|0.0.0.0|::)
+            info "Caddy listens on all addresses (BIND_ADDRESS, $bind_from)" ;;
+        *)
+            info "Caddy listens on $bind (BIND_ADDRESS, $bind_from)" ;;
+    esac
     [ -n "$(env_get MAGENTO_BASE_URL)" ] || env_set MAGENTO_BASE_URL "$(base_url)"
     [ -n "$(env_get ACME_EMAIL)" ] || die "ACME_EMAIL is empty: pass --acme-email (Let's Encrypt needs it)"
     [ -n "$(env_get APP_IMAGE_ACTIVE)" ] || die "no app image yet: pass --image <image:tag> (CI builds it)"
@@ -561,6 +589,7 @@ setup_server() {
     info "starting cron"
     compose up -d --wait "$(service cron)"
 
+    server_stack_owner "$DEPLOY_USER" "$(env_get DATA_DIR)"
     smoke_server
 }
 

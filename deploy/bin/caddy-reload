@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# bin/caddy-reload: makes the running Caddy re-read the rendered Caddyfile, without
+# dropping connections. Caddy never notices a new file by itself. Run bin/render first;
+# CI's sync of deploy/ runs both.
+# shellcheck source=_lib.sh
+. "$(dirname "$0")/_lib.sh"
+
+caddy_reload

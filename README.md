@@ -5,8 +5,8 @@ machine to blue/green production servers. One command sets it up: `deploy/setup`
 
 > **Status: pre-release.** The dev path, `--hyva` and `--sample-data` are tested on WSL2 with new
 > Mage-OS 3.6 and 4.0 projects, and CI builds and publishes each shop's staging and production images.
-> Server mode is still being tested. Deploying an image to a server, with blue/green releases, is still to
-> be built.
+> Server mode is still being tested. `bin/release` puts an image live on a server in place, and is tested;
+> CI's deploy to a server is still being tested, and blue/green releases are still to be built.
 
 ## What you get
 
@@ -126,10 +126,10 @@ editing `env.php` doesn't last. The same goes for `bin/magento cache:enable` and
 ## Servers
 
 `deploy/setup server --env staging|production` prepares an Ubuntu or Debian server. It checks for
-Docker, the kernel settings, a deploy user and the firewall, and installs only what's missing. Then it
+Docker, rsync, the kernel settings, a deploy user and the firewall, and installs only what's missing. Then it
 sets up the stack from an existing store: `--image` and `--import` are needed the first time. See
-`deploy/setup server --help`. CI builds the images; deploying one to a server (`bin/release`, with the
-blue/green switch) is still to be built.
+`deploy/setup server --help`. CI builds the images and puts each one live on its server with
+`bin/release` ([deploy/README.md](deploy/README.md), "Releases" and "Deploying").
 
 ## License
 

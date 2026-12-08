@@ -10,6 +10,7 @@ For a first run, start with the [main README](../README.md).
 | `setup` | the one entry point: `deploy/setup dev` and `deploy/setup server` |
 | `bin/` | the day-to-day commands; setup links the project root's `bin` here |
 | `lib/` | setup's own code, plus the few scripts it runs inside the app image |
+| `ci/` | CI's side of a deploy, run by the deploy workflows ([Deploying](#deploying)) |
 | `templates/` | compose, Caddy, Varnish and OpenSearch files, rendered with values from `.env` |
 | `config/` | files used as they are: PHP, FrankenPHP, MariaDB, OpenSearch and the log tailer |
 | `Dockerfile` | the app image, with `dev`, `build` and `prod` targets (see [The app image](#the-app-image)) |
@@ -194,6 +195,7 @@ On a dev machine, what setup does depends on what it finds:
 | `bin/peek [--tail n] [--grep re] [--ls] path` | read a file inside the app container |
 | `bin/mysql`, `bin/mysqldump` | the MariaDB client and dump tool, as the Magento user |
 | `bin/cache-flush` | flush Magento's caches and ban everything in Varnish |
+| `bin/caddy-reload` | make the running Caddy re-read the rendered Caddyfile, without dropping connections |
 | `bin/deploy` | dev: setup:upgrade, di:compile, theme builds, static content for `LOCALES`, cache flush, PHP restart |
 | `bin/release <image>`, `bin/release --rollback` | servers: put an image live, or the one from before the last release back ([Releases](#releases)) |
 | `bin/phpunit …` | PHPUnit, from `dev/tests/unit` |
@@ -238,6 +240,12 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
   uncached pages, the cart, checkout and the admin. The window covers stopping the app, the throwaway
   container's work (`setup:upgrade` when the schema changes, otherwise a cache flush), the new app's
   boot, the smoke check and a VCL reload. `bin/release` prints how long it lasted.
+- **A release that changes the schema keeps the window open for the whole of `setup:upgrade`.** That
+  includes every module's recurring scripts, which run whatever the release changed:
+  - `Magento_Indexer` recreates the database triggers of every indexer on "Update by Schedule".
+  - On a store with sample data, `Magento_ConfigurableSampleData` reindexes everything.
+
+  On a test store with sample data and a slow disk, the window lasted from 4 to 18 minutes.
 - **Varnish's cache lasts until the release is public.** The throwaway containers run with the
   `full_page` cache type off, so `setup:upgrade` and `cache:flush` don't purge Varnish. `bin/release`
   purges it once the release is public.
@@ -274,6 +282,61 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
 
   Every table in the dump goes back to the snapshot. Tables the failed release added stay, and the older
   code ignores them.
+
+## Deploying
+
+CI puts each published image live (`.github/workflows/deploy.yml`). A push to `staging` goes to the
+staging server, and a published release to the production server. A deploy is two jobs:
+
+1. **The sync** makes the server's `deploy/` match the commit, then runs `bin/render` and reloads Caddy there.
+2. **The release** runs `bin/release <image>` on the server.
+
+Both run `deploy/ci/deploy.sh`, which also works by hand with the same settings in its environment.
+
+- **The sync compares content** (rsync's checksum), so a file edited by hand on the server counts as a
+  difference. It deletes from the server's `deploy/` whatever the commit doesn't have, and the job log
+  lists every change before it's made. A changed compose file reaches a running service only when it's
+  recreated: a release recreates the app, cron and the consumers, and `bin/start <service>` the others.
+- **The release survives a dropped connection.** It runs under `nohup` on the server while CI follows its
+  log, so if the connection drops, the release carries on rather than stopping in its window. The log
+  stays in `.stack/release/ci-<run id>-<attempt>.log`.
+- **The registry token never touches the server's disk.** A private image is pulled with a read-only
+  token that Docker gets from a credential helper (`ci/credential-helper`) reading it from memory, for that
+  one pull. There's no `docker login`, so the server keeps no login.
+- **By hand:** Actions → deploy → Run workflow releases an image or rolls back, and Actions → sync-deploy
+  syncs `deploy/` alone. Both use `deploy/` from the branch or tag you pick there.
+
+### Setting up deploys
+
+1. **A key pair for the deploy user.** Create it on your machine (`ssh-keygen -t ed25519 -f deploy-key -N ''`)
+   and give setup the public half: `deploy/setup server … --deploy-key deploy-key.pub`. setup creates the
+   user (`--deploy-user`, default `deploy`) and gives it the project's files. The private half goes only
+   into GitHub.
+2. **The server's host key,** as `ssh-keyscan -t ed25519 <host>` prints it (add `-p <port>` for another
+   port). Compare its fingerprint with the server's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`
+   on the server): it's the only host key CI accepts.
+3. **A Docker Hub access token with Read-only access,** for pulling.
+4. **Two environments in the shop's repository,** under Settings → Environments: `staging-deploy` and
+   `production-deploy`. They're kept apart from the build's `staging` and `production`, so the deploy
+   never sees the build's Docker Hub write token, and the build never sees the SSH key.
+
+   | Kind | Name | |
+   | --- | --- | --- |
+   | variable | `DEPLOY_HOST` | the server's hostname or IP address |
+   | variable | `DEPLOY_PATH` | the project root on it, e.g. `/opt/myshop` |
+   | variable | `DEPLOY_KNOWN_HOSTS` | the line from step 2 |
+   | variable | `DEPLOY_PORT`, `DEPLOY_USER` | optional: default `22` and `deploy` |
+   | variable | `REGISTRY_USERNAME` | the Docker Hub user the token belongs to |
+   | secret | `DEPLOY_SSH_KEY` | the private key from step 1 |
+   | secret | `REGISTRY_TOKEN` | the token from step 3 |
+
+   Restrict deployment branches and tags as for the build's environments: `staging` for
+   `staging-deploy`, your release tags for `production-deploy`. To approve each production deploy, add
+   required reviewers to `production-deploy`. GitHub then asks once for each of its two jobs.
+
+**Before a server is set up** (its environment has no `DEPLOY_HOST`), a published image isn't deployed
+and the run shows a notice instead. A deploy started by hand fails, naming what's missing, and so does any
+deploy once `DEPLOY_HOST` is set but another setting is missing.
 
 ## Dev URLs
 

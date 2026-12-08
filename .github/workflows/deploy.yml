@@ -1,0 +1,124 @@
+# Puts an image live on a server: first the server's deploy/ is made to match this
+# commit, then bin/release runs there (deploy/README.md, "Deploying").
+#
+#   called by image.yml   after a publish: a push to `staging` goes to `staging-deploy`,
+#                         a published release to `production-deploy`
+#   run by hand           Actions -> deploy -> Run workflow: release a given image, or roll
+#                         back. Pick the branch or tag whose deploy/ the server should run.
+#
+# Each environment holds one server's settings, and nothing else of the build's:
+#   variables  DEPLOY_HOST, DEPLOY_PATH (the stack root, e.g. /opt/myshop), DEPLOY_KNOWN_HOSTS
+#              (`ssh-keyscan` output), DEPLOY_PORT (default 22), DEPLOY_USER (default deploy),
+#              REGISTRY_USERNAME
+#   secrets    DEPLOY_SSH_KEY (the deploy user's private key), REGISTRY_TOKEN (read-only)
+# Required reviewers on an environment are asked for each of the two jobs.
+name: deploy
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: staging-deploy or production-deploy
+        type: string
+        required: true
+      image:
+        description: the image to release, e.g. user/myshop:abc1234
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: the server
+        type: choice
+        options: [staging-deploy, production-deploy]
+        required: true
+      action:
+        description: release an image, or put back the one from before the last release
+        type: choice
+        options: [release, rollback]
+        default: release
+      image:
+        description: for release, the image, e.g. user/myshop:abc1234
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+# One deploy per server at a time, the whole run: the sync and the release of one run never
+# interleave with another's. A running deploy is never cancelled; a newer one waiting
+# replaces an older one waiting.
+concurrency:
+  group: deploy-${{ inputs.environment }}
+  cancel-in-progress: false
+
+env:
+  DEPLOY_DIR: ${{ vars.DEPLOY_DIR || 'deploy' }}
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    outputs:
+      configured: ${{ steps.check.outputs.configured }}
+    steps:
+      # A shop that hasn't set up this server yet (no DEPLOY_HOST): after a publish, the
+      # deploy is skipped with a notice. Run by hand, it goes on and fails, naming what's
+      # missing.
+      - name: Check that the server is set up
+        id: check
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          ENVIRONMENT: ${{ inputs.environment }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ -n "$DEPLOY_HOST" ] || [ "$EVENT" = workflow_dispatch ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            msg="No server is set up for $ENVIRONMENT (its DEPLOY_HOST is empty), so this image wasn't deployed. deploy/README.md, \"Setting up deploys\", says how."
+            echo "::notice title=Not deployed::$msg"
+            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.check.outputs.configured == 'true'
+
+      - name: Sync deploy/ to the server
+        if: steps.check.outputs.configured == 'true'
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: bash "$DEPLOY_DIR/ci/deploy.sh" sync
+
+  release:
+    needs: sync
+    if: needs.sync.outputs.configured == 'true'
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Release
+        env:
+          ACTION: ${{ inputs.action || 'release' }}
+          IMAGE: ${{ inputs.image }}
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER }}
+          DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+          DEPLOY_KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          REGISTRY_USERNAME: ${{ vars.REGISTRY_USERNAME }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+        run: |
+          if [ "$ACTION" = rollback ]; then
+            bash "$DEPLOY_DIR/ci/deploy.sh" rollback
+          else
+            [ -n "$IMAGE" ] || { echo "No image to release: give one, e.g. user/myshop:abc1234." >&2; exit 1; }
+            bash "$DEPLOY_DIR/ci/deploy.sh" release "$IMAGE"
+          fi
