@@ -12,7 +12,8 @@
       "description": "The base images' dated lines belong to the regex manager below. Renovate's own Dockerfile handling reads 8.3-runtime-<datetime> as version 8.3, and would move a line to another PHP version.",
       "matchManagers": ["dockerfile"],
       "matchPackageNames": ["sental90/mageos-frankenphp-docker"],
-      "enabled": false
+      "enabled": false,
+      "maxMajorIncrement": 0
     },
     {
       "description": "OpenSearch's version is written in four places; the OpenSearch regex manager below updates them together.",
@@ -23,7 +24,8 @@
     {
       "description": "The dated base-image lines, in one pull request.",
       "matchPackageNames": ["sental90/mageos-frankenphp-docker"],
-      "groupName": "mageos-frankenphp base images"
+      "groupName": "mageos-frankenphp base images",
+      "maxMajorIncrement": 0
     },
     {
       "description": "OpenSearch and Dashboards must run the same version.",
