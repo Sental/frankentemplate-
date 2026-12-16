@@ -180,7 +180,7 @@ services:
   # MariaDB
   # ---------------------------------------------------------------------------
   {{PROJECT}}-mariadb:
-    image: mariadb:${MARIADB_TAG:-12.3.3}
+    image: mariadb:${MARIADB_TAG:-12.3.4}
     container_name: {{PROJECT}}-mariadb
     restart: unless-stopped
     logging: *logging
