@@ -33,12 +33,12 @@
 ARG PHP_VERSION=8.5
 
 # The dated images, one runtime and one build per PHP version, published together.
-FROM sental90/mageos-frankenphp-docker:8.3-runtime-202611051813 AS base-runtime-8.3
-FROM sental90/mageos-frankenphp-docker:8.3-build-202611051813 AS base-build-8.3
-FROM sental90/mageos-frankenphp-docker:8.4-runtime-202611051813 AS base-runtime-8.4
-FROM sental90/mageos-frankenphp-docker:8.4-build-202611051813 AS base-build-8.4
-FROM sental90/mageos-frankenphp-docker:8.5-runtime-202611051814 AS base-runtime-8.5
-FROM sental90/mageos-frankenphp-docker:8.5-build-202611051814 AS base-build-8.5
+FROM sental90/mageos-frankenphp-docker:8.3-runtime-202612151613 AS base-runtime-8.3
+FROM sental90/mageos-frankenphp-docker:8.3-build-202612151613 AS base-build-8.3
+FROM sental90/mageos-frankenphp-docker:8.4-runtime-202612151613 AS base-runtime-8.4
+FROM sental90/mageos-frankenphp-docker:8.4-build-202612151613 AS base-build-8.4
+FROM sental90/mageos-frankenphp-docker:8.5-runtime-202612151613 AS base-runtime-8.5
+FROM sental90/mageos-frankenphp-docker:8.5-build-202612151613 AS base-build-8.5
 
 # -----------------------------------------------------------------------------
 # The stack's own files, laid out where they belong; dev and prod copy them in one step.
