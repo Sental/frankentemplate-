@@ -471,8 +471,8 @@ in `.stack/opensearch/`, and three users:
 
 - `admin`, the administrator
 - `kibanaserver`, for Dashboards
-- `magento`, which can do everything on indices under `OPENSEARCH_INDEX_PREFIX`, plus read alias names
-  everywhere
+- `magento`, which can do everything on indices under `OPENSEARCH_INDEX_PREFIX` and under each of
+  `OPENSEARCH_EXTRA_INDEX_PREFIXES`, plus read alias names everywhere
 
 OpenSearch reads its users and roles itself only when it first creates its security index. After that,
 `bin/opensearch-security` applies them, and setup runs it on every run. **The files win:** a change made
@@ -480,6 +480,9 @@ through Dashboards or the security REST API is reverted on the next setup run.
 
 - **To change a password:** set it in `.env`, delete `.stack/opensearch/hashes.env`, then re-run setup.
 - **To change a role:** edit `templates/opensearch/roles.yml.tpl`, then run `bin/opensearch-security`.
+- **If a module keeps its own indices** under a prefix of its own setting, `magento` gets a 403 on them
+  (`no permissions for [indices:data/read/search]`, or an `Unknown 403 error` on a write). Add that
+  prefix to `OPENSEARCH_EXTRA_INDEX_PREFIXES` in `.env`, then run `bin/opensearch-security`.
 - **If the project name changes,** setup issues a new node certificate for `<project>-opensearch` from the
   same CA.
 

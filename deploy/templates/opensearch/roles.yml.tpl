@@ -7,7 +7,9 @@ _meta:
 
 # Magento and ElasticSuite: full control of their own indices and nothing else. They
 # create a new index per reindex, swap the alias, then delete the old generation, so
-# they need every action on indices matching the prefix.
+# they need every action on indices matching the prefix. The patterns are
+# OPENSEARCH_INDEX_PREFIX, then each of OPENSEARCH_EXTRA_INDEX_PREFIXES: the prefixes of
+# modules that keep their own indices under a prefix of their own setting.
 #
 # Plus reading alias names on every index. Both look an alias up by name alone, which
 # OpenSearch resolves against all indices: core's IndexNameResolver::getIndexFromAlias()
@@ -28,7 +30,7 @@ magento:
     - "indices:admin/index_template/*"
   index_permissions:
     - index_patterns:
-        - "{{OPENSEARCH_INDEX_PREFIX}}*"
+{{OPENSEARCH_INDEX_PATTERNS}}
       allowed_actions:
         - "indices_all"
     - index_patterns:

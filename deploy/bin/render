@@ -79,7 +79,7 @@ yaml_quote() {
 
 main() {
     local project env color admin overlay other varnish_backend
-    local root stack_dir hashes cf_ips aliases profiles
+    local root stack_dir hashes cf_ips aliases profiles patterns prefix extra
 
     project=$(project)
     env=$(stack_env)
@@ -137,7 +137,18 @@ main() {
     TOKENS[ADMIN_FRONT_NAME]=$admin
     TOKENS[VARNISH_BACKEND]=$varnish_backend
     TOKENS[OPENSEARCH_MAGENTO_USER]=$(env_get OPENSEARCH_MAGENTO_USER magento)
-    TOKENS[OPENSEARCH_INDEX_PREFIX]=$(env_get OPENSEARCH_INDEX_PREFIX magento2)
+
+    # The index patterns the magento role manages, one YAML list item each:
+    # OPENSEARCH_INDEX_PREFIX, then each of OPENSEARCH_EXTRA_INDEX_PREFIXES. read -a
+    # splits the list without globbing, so a stray '*' reaches the check below.
+    patterns="        - \"$(env_get OPENSEARCH_INDEX_PREFIX magento2)*\""
+    read -ra extra <<< "$(env_get OPENSEARCH_EXTRA_INDEX_PREFIXES)"
+    for prefix in "${extra[@]}"; do
+        [[ "$prefix" =~ ^[a-z0-9][a-z0-9._-]*$ ]] \
+            || die "OPENSEARCH_EXTRA_INDEX_PREFIXES: '$prefix' isn't an index prefix. Give the prefix without '*': lowercase letters, digits, '.', '_' and '-', starting with a letter or digit"
+        patterns+=$'\n'"        - \"$prefix*\""
+    done
+    TOKENS[OPENSEARCH_INDEX_PATTERNS]=$patterns
 
     # Cloudflare's ranges, one line, for trusted_proxies.
     cf_ips=$(grep -vE '^[[:space:]]*(#|$)' "$DEPLOY_DIR/config/caddy/cloudflare-ips.txt" | tr '\n' ' ')
