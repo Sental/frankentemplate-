@@ -205,7 +205,10 @@ function buildConfig(): array
                     'password' => required('DB_PASSWORD'),
                     'model' => 'mysql4',
                     'engine' => 'innodb',
-                    'initStatements' => 'SET NAMES utf8;',
+                    // No initStatements: without them the adapter picks the charset from the
+                    // database version (utf8mb4), and setup:upgrade removes a deprecated
+                    // 'SET NAMES utf8;'. That removal rewrote env.php on every upgrade, which
+                    // restarted the dev workers mid-upgrade.
                     'active' => '1',
                     // 1014 is MYSQL_ATTR_SSL_VERIFY_SERVER_CERT. It's written as the literal
                     // because PHP 8.5 deprecates the PDO::MYSQL_* constants, and they don't

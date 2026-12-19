@@ -520,6 +520,12 @@ through Dashboards or the security REST API is reverted on the next setup run.
 - **The admin password is lost** (setup stopped after the install, or it scrolled away): use "Forgot your
   password?" on the admin login. The reset link goes to `ADMIN_EMAIL`, and in dev it lands in Mailpit.
 - **Ports 80 and 443 are taken:** pass `--http-port` and `--https-port` to setup.
+- **"Maximum execution time of 600 seconds exceeded" in dev, seconds after a code or `app/etc` change:**
+  not a timeout. With `FRANKENPHP_WATCH=1`, a change restarts every PHP thread, and FrankenPHP stops a
+  thread still busy after 6 seconds. `bin/log app` shows "force-killing thread on reboot timeout" at the
+  same second. PHP reports that stop with the timeout message. A cold Magento boot takes longer than 6
+  seconds, so a change during one (`setup:upgrade` writing `config.php`, for example) shows these. The
+  threads start again by themselves.
 - **A container runs but can't reach the others after a failed start** (for example, `search.` gives a 502
   while Dashboards is up): a failed start can drop a container's networks (moby/moby#51758). Before
   every `up`, the commands here remove a container that was created but never started, so it's created
