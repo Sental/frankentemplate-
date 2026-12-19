@@ -472,7 +472,7 @@ in `.stack/opensearch/`, and three users:
 - `admin`, the administrator
 - `kibanaserver`, for Dashboards
 - `magento`, which can do everything on indices under `OPENSEARCH_INDEX_PREFIX` and under each of
-  `OPENSEARCH_EXTRA_INDEX_PREFIXES`, plus read alias names everywhere
+  `OPENSEARCH_EXTRA_INDEX_PREFIXES`, plus read alias names, index statistics and index settings everywhere
 
 OpenSearch reads its users and roles itself only when it first creates its security index. After that,
 `bin/opensearch-security` applies them, and setup runs it on every run. **The files win:** a change made
