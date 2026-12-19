@@ -140,7 +140,7 @@ All of these are in the root `.gitignore`. Never commit them.
 | `.stack/opensearch/` | certificates, the CA's private key (never mounted anywhere), password hashes and the security files |
 | `.stack/new-project`, `.stack/install/` | setup's record of a new project or an install that hasn't finished (see [When something fails](#when-something-fails)) |
 | `.stack/release/` | servers: `bin/release`'s record of the last release, which `--rollback` reads |
-| `<DATA_DIR>/snapshots/` | servers: the database snapshot from the last release that changed the schema. Mode 0700. |
+| `<DATA_DIR>/snapshots/` | servers: the database snapshot from the last release that ran `setup:upgrade`. Mode 0700. |
 | `bin` | a link to `deploy/bin` |
 
 `bin/render` regenerates the rendered files from `.env` and the templates. `bin/start` runs it for you.
@@ -238,15 +238,21 @@ On a dev machine, what setup does depends on what it finds:
 one on the new image. The comment at the top of `deploy/bin/release` lists every step.
 
 - **The store is fully up until the window opens.** Before it, with everything running, the image is
-  pulled, a throwaway container of it says whether the schema or the config needs work, a release that
-  changes the schema takes a snapshot of the database, and cron and the consumers stop.
+  pulled, a throwaway container of it says whether the schema, the queues or the config need work, a
+  release that needs `setup:upgrade` takes a snapshot of the database, and cron and the consumers stop.
+  A queue the code declares that RabbitMQ doesn't have yet (`queue:config:status`) needs `setup:upgrade`
+  as much as a schema change does: nothing else declares queues, and RabbitMQ discards what Magento
+  publishes for a queue that isn't there, without an error on Magento's side. `queue:config:status` is
+  Mage-OS's; Magento Open Source has no such command, so there `bin/release` says so and can't see a new
+  queue. After a release that adds a queue and changes nothing else, run
+  `bin/magento setup:upgrade --keep-generated`.
 - **In the window, Varnish answers from its cache only.** Its backend is forced sick, so it serves every
   page it has cached, including pages up to 15 minutes past their TTL (its grace). Everything else
   fails: uncached pages, pages further past their TTL, the cart, checkout and the admin. The window
-  covers stopping the app, the throwaway container's work (`setup:upgrade` when the schema changes,
-  otherwise a cache flush), the new app's boot, the smoke check and a VCL reload. `bin/release` prints
-  how long it lasted.
-- **A release that changes the schema keeps the window open for the whole of `setup:upgrade`.** That
+  covers stopping the app, the throwaway container's work (`setup:upgrade` when the schema or the queues
+  change, otherwise a cache flush), the new app's boot, the smoke check and a VCL reload. `bin/release`
+  prints how long it lasted.
+- **A release that needs `setup:upgrade` keeps the window open for the whole of it.** That
   includes every module's recurring scripts, which run whatever the release changed:
   - `Magento_Indexer` recreates the database triggers of every indexer on "Update by Schedule".
   - On a store with sample data, `Magento_ConfigurableSampleData` reindexes everything.
@@ -264,7 +270,7 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
   What the last release added stays, and so do its data patches. Every write since the release is kept.
   A rollback takes no snapshot.
 - **The snapshot** is the last resort: `<DATA_DIR>/snapshots/release-<UTC time>.sql.gz`, taken before the
-  window by each release that changes the schema. Once such a release succeeds, the older snapshots go.
+  window by each release that runs `setup:upgrade`. Once such a release succeeds, the older snapshots go.
 - **Blue/green isn't built yet.** It would start the new image on the idle colour, beside the old one,
   and so remove the window's boot time.
 

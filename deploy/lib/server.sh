@@ -221,17 +221,25 @@ server_firewall() {
     fi
 }
 
-# server_data_dirs DATA_DIR: owned the way each container needs. MariaDB runs as uid
+# server_data_dirs DATA_DIR USER: owned the way each container needs. MariaDB runs as uid
 # 999; Magento in the prod image as www-data, uid 33. Dozzle's (its users and alert
 # rules) is private: server_stack_owner hands it to the deploy user, whose bin/dozzle-user
-# writes the users, and Dozzle reads it as the container's root.
+# writes the users, and Dozzle reads it as the container's root. With --stack-only, the
+# snapshots directory must exist too, owned by USER, the deploy user: bin/release, as that
+# user, snapshots the database there before each release that runs setup:upgrade, and
+# stops without it. Without --stack-only, server_stack_owner creates it.
 server_data_dirs() {
-    local data=$1
+    local data=$1 user=$2
     if [ "${STACK_ONLY:-0}" = "1" ]; then
         local d
         for d in mysql media var dozzle; do
             [ -d "$data/$d" ] || server_need "the data directory $data/$d"
         done
+        if [ ! -d "$data/snapshots" ]; then
+            server_need "the data directory $data/snapshots, owned by '$user' (bin/release's database snapshots)"
+        elif [ "$(stat -c %u "$data/snapshots")" != "$(id -u "$user")" ]; then
+            server_need "$data/snapshots owned by '$user', not $(stat -c %U "$data/snapshots") (bin/release's database snapshots)"
+        fi
         return 0
     fi
     install -d -m 0750 -o 999 -g 999 "$data/mysql"

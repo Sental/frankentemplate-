@@ -10,9 +10,11 @@
 #   1. The image is pulled unless it's on this host, and so is the one that's live, so
 #      a failed release can go back to it without a download.
 #   2. Varnish loads the rendered VCL as a check. A throwaway container of the image
-#      runs setup:db:status and app:config:status, which say whether the schema or the
-#      config needs work.
-#   3. A release that changes the schema takes a snapshot of the database: the last
+#      runs setup:db:status, queue:config:status and app:config:status, which say
+#      whether the schema, the queues or the config need work. A queue that the code
+#      declares and RabbitMQ doesn't have yet needs setup:upgrade too: nothing else
+#      declares queues.
+#   3. A release that needs setup:upgrade takes a snapshot of the database: the last
 #      resort if going back fails too.
 #   4. Cron and the consumers stop.
 # The window. Varnish's backend is forced sick: Varnish answers everything it has
@@ -20,9 +22,9 @@
 #   5. The app stops.
 #   6. A throwaway container of the image, with Varnish purging off, runs
 #      maintenance:enable, setup:upgrade --safe-mode=1 and cache:flush when the schema
-#      changes; app:config:import and cache:flush when only config does; otherwise
-#      cache:flush. The caches must be empty before the new app boots: in worker mode
-#      each thread keeps what it read at boot for its whole life.
+#      or the queues change; app:config:import and cache:flush when only config does;
+#      otherwise cache:flush. The caches must be empty before the new app boots: in
+#      worker mode each thread keeps what it read at boot for its whole life.
 #   7. The app starts on the image.
 #   8. Maintenance off, if it was on. Varnish still keeps the public out.
 #   9. The smoke check, straight at the new app: what the public would get.
@@ -91,7 +93,7 @@ MAINT_ON=0
 BG_STOPPED=0
 # The image that was live, for going back to. Empty when there's nothing else.
 GO_BACK_TO=
-NEED_SCHEMA=0
+NEED_UPGRADE=0
 NEED_CONFIG=0
 SNAPSHOT=
 SNAPSHOT_AT=
@@ -205,33 +207,52 @@ oneoff_image_check() {
         || die "a throwaway container of $APP wouldn't run $image. Compose resolves it and its dependencies to: $(tr '\n' ' ' <<< "$got"). Nothing has changed."
 }
 
-# release_status IMAGE: sets NEED_SCHEMA and NEED_CONFIG from IMAGE's setup:db:status
-# and app:config:status. Both exit 2 when work is needed, 1 when they fail.
+# release_status IMAGE: sets NEED_UPGRADE and NEED_CONFIG from IMAGE's setup:db:status,
+# queue:config:status and app:config:status. Each exits 2 when work is needed, 1 when it
+# fails. queue:config:status asks RabbitMQ whether every queue the code declares exists,
+# so it also fails when RabbitMQ doesn't answer. Mage-OS has it and Magento Open Source
+# doesn't: without it the status reads "none", and a new queue goes undetected. A
+# Magento that can't start reads "none" there too, but setup:db:status fails first.
 release_status() {
-    local image=$1 out db config
-    step "asking $image what it needs (setup:db:status, app:config:status)"
+    local image=$1 out db queue config why=""
+    step "asking $image what it needs (setup:db:status, queue:config:status, app:config:status)"
     # shellcheck disable=SC2016 # $? expands in the container
-    if ! out=$(oneoff "$image" bash -c \
-            'php bin/magento setup:db:status; echo "release-status db=$?"; php bin/magento app:config:status; echo "release-status config=$?"' 2>&1); then
+    if ! out=$(oneoff "$image" bash -c '
+            php bin/magento setup:db:status; echo "release-status db=$?"
+            if php bin/magento help queue:config:status >/dev/null 2>&1; then
+                php bin/magento queue:config:status; echo "release-status queue=$?"
+            else
+                echo "release-status queue=none"
+            fi
+            php bin/magento app:config:status; echo "release-status config=$?"' 2>&1); then
         printf '%s\n' "$out" >&2
         FAILED="the status check couldn't run in a container of $image (above)"
         return 1
     fi
     printf '%s\n' "$out" | grep -v '^release-status ' >&2
     db=$(sed -n 's/^release-status db=//p' <<< "$out")
+    queue=$(sed -n 's/^release-status queue=//p' <<< "$out")
     config=$(sed -n 's/^release-status config=//p' <<< "$out")
     case "$db" in
-        0) NEED_SCHEMA=0 ;;
-        2) NEED_SCHEMA=1 ;;
+        0) ;;
+        2) why="the schema" ;;
         *) FAILED="setup:db:status failed in $image (exit ${db:-unknown}, above)"; return 1 ;;
+    esac
+    case "$queue" in
+        0) ;;
+        2) why="${why:+$why and }the queues" ;;
+        none) info "$image has no queue:config:status (Magento Open Source), so a queue the release adds isn't detected. After a release that adds one and nothing else, run bin/magento setup:upgrade --keep-generated." ;;
+        *) FAILED="queue:config:status failed in $image (exit ${queue:-unknown}, above)"; return 1 ;;
     esac
     case "$config" in
         0) NEED_CONFIG=0 ;;
         2) NEED_CONFIG=1 ;;
         *) FAILED="app:config:status failed in $image (exit ${config:-unknown}, above)"; return 1 ;;
     esac
-    if [ "$NEED_SCHEMA" = 1 ]; then
-        step "$image needs setup:upgrade"
+    NEED_UPGRADE=0
+    [ -z "$why" ] || NEED_UPGRADE=1
+    if [ "$NEED_UPGRADE" = 1 ]; then
+        step "$image needs setup:upgrade, for $why"
     elif [ "$NEED_CONFIG" = 1 ]; then
         step "$image needs app:config:import"
     else
@@ -241,7 +262,7 @@ release_status() {
 
 snapshot_dir() { printf '%s/snapshots' "$DATA_DIR"; }
 
-# snapshot_take: a dump of the database before a release that changes the schema. It's
+# snapshot_take: a dump of the database before a release that runs setup:upgrade. It's
 # the last resort, and only a person restores it: a restore loses every write made
 # after SNAPSHOT_AT. Taken before the window, so it costs the store no downtime.
 snapshot_take() {
@@ -360,7 +381,7 @@ window_work() {
     [ "$kind" = rollback ] && restore=" --data-restore=1"
     step "stopping $APP"
     compose stop "$APP" || { FAILED="$APP didn't stop"; return 1; }
-    if [ "$NEED_SCHEMA" = 1 ]; then
+    if [ "$NEED_UPGRADE" = 1 ]; then
         MAINT_ON=1
         script="php bin/magento maintenance:enable && php bin/magento setup:upgrade --keep-generated --safe-mode=1$restore --no-interaction && php bin/magento cache:flush"
         what="maintenance:enable, setup:upgrade --safe-mode=1$restore, cache:flush"
@@ -406,7 +427,7 @@ state_write() {
         printf '# Written by bin/release after each release. bin/release --rollback releases "previous".\n'
         printf 'image=%s\n' "$1"
         printf 'previous=%s\n' "$2"
-        printf 'schema_upgraded=%s\n' "$NEED_SCHEMA"
+        printf 'schema_upgraded=%s\n' "$NEED_UPGRADE"
         printf 'snapshot=%s\n' "${SNAPSHOT:-$KEPT_SNAPSHOT}"
         printf 'snapshot_at="%s"\n' "${SNAPSHOT_AT:-$KEPT_SNAPSHOT_AT}"
         printf 'released_at="%s"\n' "$(utc_now)"
@@ -421,7 +442,7 @@ hook_run() {
     (
         cd "$STACK_ROOT"
         export STACK_ROOT
-        SCHEMA_UPGRADED=$NEED_SCHEMA bash "$hook"
+        SCHEMA_UPGRADED=$NEED_UPGRADE bash "$hook"
     ) || die "$image is live, but hooks/post-release.sh failed (above)"
 }
 
@@ -471,7 +492,7 @@ fi
 oneoff_image_check "$IMAGE"
 vcl_check
 release_status "$IMAGE" || die "$FAILED. Nothing has changed."
-if [ "$KIND" = release ] && [ "$NEED_SCHEMA" = 1 ]; then
+if [ "$KIND" = release ] && [ "$NEED_UPGRADE" = 1 ]; then
     snapshot_take
 fi
 

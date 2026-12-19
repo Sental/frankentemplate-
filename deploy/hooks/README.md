@@ -49,7 +49,7 @@ set -euo pipefail
 # ... put packages/my-module in place at $MODULE_REF ...
 ```
 
-A release hook gets the stack's root, and whether the release changed the schema:
+A release hook gets the stack's root, and whether the release ran `setup:upgrade`:
 
 ```bash
 #!/usr/bin/env bash

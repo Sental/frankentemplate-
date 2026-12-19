@@ -554,7 +554,7 @@ setup_server() {
     env_validate
     server_memory_check
 
-    server_data_dirs "$(env_get DATA_DIR)"
+    server_data_dirs "$(env_get DATA_DIR)" "$DEPLOY_USER"
     server_report_unmet
     link_bin
 
