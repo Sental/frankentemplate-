@@ -98,7 +98,9 @@ deploy/setup server: a staging or production server, as root.
 It checks, and installs only if missing: Docker Engine with the compose and buildx plugins
 (from Docker's apt repository), rsync, vm.max_map_count, the deploy user, and ufw (SSH
 allowed before it's enabled). Then it fills .env, creates the data directories, generates the
-OpenSearch certificates, imports the database, and starts the stack as the blue colour.
+OpenSearch certificates, asks for Dozzle's first login, seeds Dozzle's alert rules (once, when
+ALERT_WEBHOOK_URL and ALERT_WEBHOOK_FORMAT are set), imports the database, and starts the stack
+as the blue colour.
 
 Run it from the project root on the server, e.g. /opt/<project>, with deploy/ inside it.
 
@@ -117,6 +119,9 @@ Options:
   --from-env-php FILE    take the store's immutable values from its env.php (needed with --import)
   --repair               an import that didn't finish: drop it and load the dump again, without
                          asking (in a terminal, setup asks)
+  --dozzle-users FILE    Dozzle's logins: a users.yml made elsewhere (by bin/dozzle-user, or
+                         Dozzle's generate), copied in instead of asking for the first login.
+                         Needed without a terminal; ignored once DATA_DIR/dozzle/users.yml exists
   --secrets FILE         start from a SOPS-encrypted .env (deploy/secrets/<env>.env); needs the age key
   --deploy-user USER     the user CI deploys as (default deploy). setup hands it the project
                          root's files, except OpenSearch's certificates and the data
@@ -145,7 +150,7 @@ ROOT=$PWD
 PROJECT_OPT="" DOMAIN_OPT="" MAGENTO_ROOT_OPT="" HTTP_PORT_OPT="" HTTPS_PORT_OPT=""
 IMPORT="" FROM_ENV_PHP="" MAGEOS_VERSION=4.0.0 HYVA=0 SAMPLE=0 RESUME=""
 LOCALE=en_US CURRENCY=USD TIMEZONE=UTC SKIP_WINDOWS=0
-SERVER_ENV="" ALIASES_OPT="" ACME_OPT="" IMAGE_OPT="" SECRETS="" DEPLOY_USER=deploy DEPLOY_KEY=""
+SERVER_ENV="" ALIASES_OPT="" ACME_OPT="" IMAGE_OPT="" SECRETS="" DEPLOY_USER=deploy DEPLOY_KEY="" DOZZLE_USERS=""
 STACK_ONLY=0 NO_FIREWALL=0
 SETS=()
 
@@ -178,6 +183,7 @@ while [ $# -gt 0 ]; do
         --secrets)         need_value "$@"; SECRETS=$(readlink -f "$2"); shift 2 ;;
         --deploy-user)     need_value "$@"; DEPLOY_USER=$2; shift 2 ;;
         --deploy-key)      need_value "$@"; DEPLOY_KEY=$(readlink -f "$2"); shift 2 ;;
+        --dozzle-users)    need_value "$@"; DOZZLE_USERS=$(readlink -f "$2"); shift 2 ;;
         --stack-only)      STACK_ONLY=1; shift ;;
         --no-firewall)     NO_FIREWALL=1; shift ;;
         -h|--help)         if [ "$MODE" = dev ]; then usage_dev; else usage_server; fi ;;
@@ -203,6 +209,8 @@ export STACK_ROOT STACK_ONLY NO_FIREWALL
 . "$DEPLOY_DIR/lib/install.sh"
 # shellcheck source=lib/server.sh
 . "$DEPLOY_DIR/lib/server.sh"
+# shellcheck source=lib/dozzle.sh
+. "$DEPLOY_DIR/lib/dozzle.sh"
 
 # -----------------------------------------------------------------------------
 # Steps shared by both modes
@@ -245,7 +253,7 @@ installed() { [ -n "$(env_get CRYPT_KEY)" ] && [ -n "$(env_get INSTALL_DATE)" ];
 setup_dev() {
     local fresh_env=0 admin_password=""
 
-    [ -n "$SERVER_ENV$IMAGE_OPT$SECRETS" ] && die "--env, --image and --secrets are server options"
+    [ -n "$SERVER_ENV$IMAGE_OPT$SECRETS$DOZZLE_USERS" ] && die "--env, --image, --secrets and --dozzle-users are server options"
     [ -n "$IMPORT" ] && [ -z "$FROM_ENV_PHP" ] && die "--import needs --from-env-php. Without the store's own crypt key, every encrypted config value in the dump is unreadable."
 
     preflight_docker
@@ -390,10 +398,12 @@ setup_dev() {
 
     # Cron starts last, once setup's own Magento work is done. Its indexer_reindex_all_invalid
     # would race setup's reindex, and indexer:reindex fails on an index another process
-    # is building ("locked by another reindex process"). --scale overrides scale: 1 for
+    # is building ("locked by another reindex process"). The consumers start with it:
+    # until setup:upgrade has declared the queues, a new RabbitMQ has none, so they can't
+    # start, and their health check would fail this wait. --scale overrides scale: 1 for
     # this command only.
-    info "starting the stack except cron (waiting until it's healthy)"
-    compose up -d --wait --scale "$(service cron)=0"
+    info "starting the stack except cron and the consumers (waiting until it's healthy)"
+    compose up -d --wait --scale "$(service cron)=0" --scale "$(service consumers)=0"
     if [ -n "$admin_password" ]; then
         # Hyvä and the sample data are in place before the installer, so nothing arrives
         # late for setup:upgrade. The flush rules out Valkey entries from an earlier
@@ -409,12 +419,13 @@ setup_dev() {
             "$STACK_ROOT/bin/magento" indexer:reindex
             import_done
         fi
-        # Worker mode: the workers loaded their classes before setup:upgrade. Cron isn't
-        # running yet. Any indexer left invalid, cron rebuilds within its first minute.
-        "$STACK_ROOT/bin/restart" app consumers
+        # Worker mode: the workers loaded their classes before setup:upgrade. Cron and the
+        # consumers aren't running yet. Any indexer left invalid, cron rebuilds within its
+        # first minute.
+        "$STACK_ROOT/bin/restart" app
     fi
-    info "starting cron"
-    compose up -d --wait "$(service cron)"
+    info "starting cron and the consumers (waiting until they're healthy)"
+    compose up -d --wait "$(service cron)" "$(service consumers)"
 
     if is_wsl && [ "$SKIP_WINDOWS" = "0" ]; then
         "$STACK_ROOT/bin/trust" || warn "bin/trust didn't finish; run it again later"
@@ -552,6 +563,12 @@ setup_server() {
     compose build "$(service opensearch)"
     os_hashes_ensure "$(os_image)"
     "$STACK_ROOT/bin/render"
+    # Dozzle won't start without a login, and the stack starts it below. Asked here, after
+    # the render that its generate needs, so a run without a terminal stops before the
+    # image pull and the import. Its alert rules are seeded before it first starts, so it
+    # reads them then; a wrong ALERT_WEBHOOK_FORMAT stops setup here too.
+    server_dozzle_login "$(env_get DATA_DIR)" "$DOZZLE_USERS"
+    server_dozzle_alerts "$(env_get DATA_DIR)"
 
     image_ensure "$(env_get APP_IMAGE_ACTIVE)"
     [ -n "$FROM_ENV_PHP" ] && env_import_env_php "$(env_get APP_IMAGE_ACTIVE)" "$FROM_ENV_PHP"
@@ -565,9 +582,10 @@ setup_server() {
     install_import "$IMPORT" "$RESUME"
     installed || die "no store yet. A server starts from an existing store: pass --import <dump> --from-env-php <env.php>."
 
-    # Cron starts last, as in setup_dev: its reindex would race setup's.
-    info "starting the stack on the $(env_get ACTIVE_COLOR blue) colour, except cron (waiting until it's healthy)"
-    compose up -d --wait --scale "$(service cron)=0"
+    # Cron and the consumers start last, as in setup_dev: cron's reindex would race
+    # setup's, and the consumers need the queues setup:upgrade declares.
+    info "starting the stack on the $(env_get ACTIVE_COLOR blue) colour, except cron and the consumers (waiting until it's healthy)"
+    compose up -d --wait --scale "$(service cron)=0" --scale "$(service consumers)=0"
     "$STACK_ROOT/bin/magento" setup:upgrade --keep-generated
     # The SMTP password goes into the database once, when the store is installed; the
     # admin changes it after that. After setup:upgrade, because config:set refuses to run
@@ -586,8 +604,8 @@ setup_server() {
         "$STACK_ROOT/bin/magento" indexer:reindex
         import_done
     fi
-    info "starting cron"
-    compose up -d --wait "$(service cron)"
+    info "starting cron and the consumers (waiting until they're healthy)"
+    compose up -d --wait "$(service cron)" "$(service consumers)"
 
     server_stack_owner "$DEPLOY_USER" "$(env_get DATA_DIR)"
     smoke_server

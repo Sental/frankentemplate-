@@ -1,0 +1,40 @@
+# ALERT_WEBHOOK_FORMAT=teams: an Adaptive Card, for a Teams Workflows URL ("When a Teams
+# webhook request is received"). Unverified: it hasn't been tried against Teams.
+dispatchers:
+    - id: 1
+      name: Alerts
+      type: webhook
+      url: ${ALERT_WEBHOOK_URL}
+      template: |-
+        {
+          "type": "message",
+          "attachments": [
+            {
+              "contentType": "application/vnd.microsoft.card.adaptive",
+              "content": {
+                "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "type": "AdaptiveCard",
+                "version": "1.4",
+                "body": [
+                  {
+                    "type": "TextBlock",
+                    "text": "{{ .Subscription.Name }}: {{ .Container.Name }}",
+                    "weight": "Bolder",
+                    "wrap": true
+                  },
+                  {
+                    "type": "TextBlock",
+                    "text": "{{ .Detail }}",
+                    "wrap": true
+                  },
+                  {
+                    "type": "TextBlock",
+                    "text": "Host: {{ .Container.HostName }} | Image: {{ .Container.Image }}",
+                    "isSubtle": true,
+                    "wrap": true
+                  }
+                ]
+              }
+            }
+          ]
+        }

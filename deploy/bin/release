@@ -16,7 +16,7 @@
 #      resort if going back fails too.
 #   4. Cron and the consumers stop.
 # The window. Varnish's backend is forced sick: Varnish answers everything it has
-# cached, past its TTL too (3 days' grace), and nothing reaches the app.
+# cached, up to 15 minutes past its TTL too (its grace), and nothing reaches the app.
 #   5. The app stops.
 #   6. A throwaway container of the image, with Varnish purging off, runs
 #      maintenance:enable, setup:upgrade --safe-mode=1 and cache:flush when the schema
@@ -160,7 +160,7 @@ on_exit() {
             fi
         } >&2
     elif [ "$BG_STOPPED" = 1 ]; then
-        warn "cron and the consumers are stopped: bin/start cron consumers starts them"
+        warn "cron and the consumers are stopped, or didn't become healthy (bin/status shows which): fix the cause, then bin/start cron consumers"
     fi
 }
 trap on_exit EXIT

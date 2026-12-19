@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# bin/dozzle-alerts
+# Seeds the server's Dozzle with the template's alert rules (deploy/README.md,
+# Monitoring), the step setup runs, without the rest of setup: for a server set up before
+# Dozzle's alerts were in the template, or before ALERT_WEBHOOK_URL was set.
+# It writes DATA_DIR/dozzle/notifications.yml only when there's none: after that, Dozzle's
+# Notifications page owns the rules. Dev's Dozzle isn't seeded.
+# shellcheck source=_lib.sh
+. "$(dirname "$0")/_lib.sh"
+# shellcheck source=../lib/dozzle.sh
+. "$DEPLOY_DIR/lib/dozzle.sh"
+
+is_dev && die "dev's Dozzle isn't seeded with alerts: set them on its Notifications page if you want them"
+[ $# -eq 0 ] || die "usage: bin/dozzle-alerts"
+
+data=$(env_get DATA_DIR "$STACK_ROOT/data")
+[ -d "$data/dozzle" ] || die "$data/dozzle doesn't exist: deploy/setup server creates it"
+server_dozzle_alerts "$data"

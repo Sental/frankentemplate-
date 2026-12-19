@@ -1,0 +1,55 @@
+# Seeded once into DATA_DIR/dozzle/notifications.yml by setup or bin/dozzle-alerts
+# (deploy/lib/dozzle.sh), followed by dispatcher-<ALERT_WEBHOOK_FORMAT>.yml. From then on
+# Dozzle's Notifications page owns the file, and drops these comments when it saves.
+# The event rules leave out compose's one-off containers (the release's throwaway
+# containers, bin/dozzle-user's): a failing command there isn't a failing service.
+# OpenSearch has its own exit rule (6): its JVM exits 143 after a clean stop, which rule 2
+# would report as a crash on every stop.
+subscriptions:
+    - id: 1
+      name: Container Unhealthy
+      enabled: true
+      dispatcherId: 1
+      logExpression: ""
+      containerExpression: name startsWith "{{PROJECT}}-" && labels["com.docker.compose.oneoff"] != "True"
+      eventExpression: name == "health_status" && attributes["healthStatus"] == "unhealthy"
+      cooldown: 60
+    - id: 2
+      name: Container Non-0 Exit
+      enabled: true
+      dispatcherId: 1
+      logExpression: ""
+      containerExpression: name startsWith "{{PROJECT}}-" && name != "{{PROJECT}}-opensearch" && labels["com.docker.compose.oneoff"] != "True"
+      eventExpression: name == "die" && attributes["exitCode"] != "0"
+      cooldown: 300
+    - id: 3
+      name: Out of memory
+      enabled: true
+      dispatcherId: 1
+      logExpression: ""
+      containerExpression: name startsWith "{{PROJECT}}-" && labels["com.docker.compose.oneoff"] != "True"
+      eventExpression: name == "oom"
+      cooldown: 300
+    - id: 4
+      name: Supervisor Crash
+      enabled: true
+      dispatcherId: 1
+      logExpression: 'message matches "WARN exited: \\S+ \\(exit status \\d+; not expected\\)$"'
+      containerExpression: name endsWith "-cron" || name endsWith "-consumers"
+      cooldown: 900
+    - id: 5
+      name: Container Healthy
+      enabled: true
+      dispatcherId: 1
+      logExpression: ""
+      containerExpression: name startsWith "{{PROJECT}}-" && labels["com.docker.compose.oneoff"] != "True"
+      eventExpression: name == "health_status" && attributes["healthStatus"] == "healthy"
+      cooldown: 60
+    - id: 6
+      name: OpenSearch Abnormal Exit
+      enabled: true
+      dispatcherId: 1
+      logExpression: ""
+      containerExpression: name == "{{PROJECT}}-opensearch"
+      eventExpression: name == "die" && attributes["exitCode"] != "0" && attributes["exitCode"] != "143"
+      cooldown: 300

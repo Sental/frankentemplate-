@@ -46,11 +46,14 @@ FROM sental90/mageos-frankenphp-docker:8.5-build-202612181253 AS base-build-8.5
 # stage doesn't have.
 FROM scratch AS stack
 COPY --from=deploy config/frankenphp/Caddyfile /etc/frankenphp/Caddyfile
-COPY --from=deploy config/app/supervisord-consumers.conf /etc/stack/supervisord-consumers.conf
+COPY --from=deploy config/app/supervisord.conf /etc/stack/supervisord.conf
 COPY --from=deploy config/app/logrotate.conf /etc/stack/logrotate.conf
 COPY --from=deploy config/app/generate-env-php.php /usr/local/lib/stack/generate-env-php.php
 COPY --from=deploy config/app/core-cache-types.php /usr/local/lib/stack/core-cache-types.php
+COPY --from=deploy config/app/cron-schedule.php /usr/local/lib/stack/cron-schedule.php
 COPY --from=deploy --chmod=0755 config/app/entrypoint.sh /usr/local/bin/stack-entrypoint
+COPY --from=deploy --chmod=0755 config/app/cron-group.sh /usr/local/bin/stack-cron-group
+COPY --from=deploy --chmod=0755 config/app/supervisor-health.sh /usr/local/bin/stack-health
 
 # -----------------------------------------------------------------------------
 FROM sental90/mageos-frankenphp-docker:${PHP_VERSION}-build AS dev

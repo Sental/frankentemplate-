@@ -56,6 +56,7 @@ services:
       MAGENTO_BASE_URL: ${MAGENTO_BASE_URL:-}
       FPC_BACKEND: ${FPC_BACKEND:-varnish}
       MAGENTO_CONSUMERS: ${MAGENTO_CONSUMERS:-}
+      CONSUMERS_RUNNER: ${CONSUMERS_RUNNER:-supervisor}
       CONSUMER_MAX_MESSAGES: ${CONSUMER_MAX_MESSAGES:-1000}
       CRON_GROUPS: ${CRON_GROUPS:-default index}
       DB_QUERY_LOG: ${DB_QUERY_LOG:-disabled}
@@ -183,7 +184,17 @@ services:
     image: mariadb:${MARIADB_TAG:-12.3.3}
     container_name: {{PROJECT}}-mariadb
     restart: unless-stopped
+    # Without an init, the entrypoint and then mariadbd are PID 1, and a stop that arrives
+    # before mariadbd sets its handler (about its first second) is dropped by the kernel:
+    # Docker then waits out the stop timeout below and kills it. docker-init passes the
+    # signal on, so an early stop ends at once (exit 143), and a later one as before.
+    init: true
     logging: *logging
+    # A clean stop first writes InnoDB's changed pages to disk, which takes as long as the
+    # disk needs: 57 s measured on a slow disk with a 1G pool, about 20-30 s on a normal
+    # one. Docker's default, 10 s (about 3 s on Docker Desktop), killed it every time, and
+    # the next start did crash recovery. It's a ceiling: a quicker stop returns sooner.
+    stop_grace_period: ${MARIADB_STOP_TIMEOUT:-2m}
     environment:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env}
       MARIADB_DATABASE: ${DB_NAME:-magento}

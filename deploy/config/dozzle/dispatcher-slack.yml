@@ -1,0 +1,28 @@
+# ALERT_WEBHOOK_FORMAT=slack: Dozzle's built-in Slack template, with the rule's name.
+dispatchers:
+    - id: 1
+      name: Alerts
+      type: webhook
+      url: ${ALERT_WEBHOOK_URL}
+      template: |-
+        {
+          "text": "{{ .Subscription.Name }}: {{ .Container.Name }}",
+          "blocks": [
+            {
+              "type": "section",
+              "text": {
+                "type": "mrkdwn",
+                "text": "*{{ .Subscription.Name }}: {{ .Container.Name }}*\n{{ .Detail }}"
+              }
+            },
+            {
+              "type": "context",
+              "elements": [
+                {
+                  "type": "mrkdwn",
+                  "text": "Host: {{ .Container.HostName }} | Image: {{ .Container.Image }}"
+                }
+              ]
+            }
+          ]
+        }

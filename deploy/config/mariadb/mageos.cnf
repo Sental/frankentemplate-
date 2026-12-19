@@ -11,12 +11,13 @@ collation-server      = utf8mb4_unicode_ci
 # --- InnoDB ---
 # innodb_buffer_pool_instances is deliberately absent: deprecated since MariaDB 10.5,
 # which uses a single buffer pool.
+# innodb_flush_method and innodb_file_per_table are deliberately absent too: MariaDB 12.3
+# warns at every start that both are deprecated, and its defaults are what they were set
+# to here (O_DIRECT, and a file per table).
 innodb_log_file_size            = 256M
 # 2 flushes the log once a second instead of on every commit. Safe on a single server
 # with journaled storage; set 1 for strict durability.
 innodb_flush_log_at_trx_commit  = 2
-innodb_flush_method             = O_DIRECT
-innodb_file_per_table           = 1
 
 # --- Connections ---
 max_connections       = 100

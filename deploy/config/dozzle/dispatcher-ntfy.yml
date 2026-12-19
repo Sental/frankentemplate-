@@ -1,0 +1,13 @@
+# ALERT_WEBHOOK_FORMAT=ntfy: plain text, posted to the topic's own URL
+# (ALERT_WEBHOOK_URL=https://ntfy.sh/<a long random topic>), so the topic stays in .env.
+# Dozzle's built-in ntfy template posts JSON with the topic in it instead, which would
+# have to be written into this file: Dozzle expands ${VAR} in the URL, not the template.
+dispatchers:
+    - id: 1
+      name: Alerts
+      type: webhook
+      url: ${ALERT_WEBHOOK_URL}
+      template: |-
+        {{ .Subscription.Name }}: {{ .Container.Name }}
+        {{ .Detail }}
+        Host: {{ .Container.HostName }} | Image: {{ .Container.Image }}

@@ -43,10 +43,10 @@ backend default {
 
 # Who may PURGE: Varnish itself, and the stack's containers on Docker's private
 # networks. The app, cron and consumers all send purges. See the header for why these
-# ranges are safe.
+# ranges are safe. "localhost" already resolves to 127.0.0.1: listing that as well made
+# Varnish report folding the duplicate entry at every VCL load.
 acl purge {
     "localhost";
-    "127.0.0.1";
     "10.0.0.0"/8;
     "172.16.0.0"/12;
     "192.168.0.0"/16;
@@ -199,7 +199,10 @@ sub vcl_backend_response {
     # Keep the URL on the object, for URL-pattern bans.
     set beresp.http.x-url = bereq.url;
 
-    set beresp.grace = 3d;
+    # How long past its TTL a page may still be served: while it refreshes, or while the
+    # app is down. Short, so an outage shows within minutes instead of being hidden
+    # behind old prices and stock (Magento's VCL keeps 3 days).
+    set beresp.grace = 15m;
 
     if (beresp.http.content-type ~ "text") {
         set beresp.do_esi = true;
@@ -318,18 +321,13 @@ sub vcl_hit {
         # Within its TTL.
         return (deliver);
     }
+    # Past its TTL but within its grace (vcl_backend_response): Varnish treats a page
+    # past its grace as a miss, so it never gets here. Served stale while a background
+    # fetch refreshes it, or, with the app down, until the app is back or the grace ends.
     if (std.healthy(req.backend_hint)) {
-        if (obj.ttl + 300s > 0s) {
-            # Past its TTL but within grace: serve it while it refreshes.
-            set req.http.grace = "normal (healthy server)";
-            return (deliver);
-        } else {
-            # Past grace too: fetch a fresh copy.
-            return (restart);
-        }
+        set req.http.grace = "normal (healthy server)";
     } else {
-        # The backend is sick: keep serving what's cached.
-        set req.http.grace = "unlimited (unhealthy server)";
-        return (deliver);
+        set req.http.grace = "limited (unhealthy server)";
     }
+    return (deliver);
 }

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# bin/dozzle-user NAME
+# Adds a login to the server's Dozzle (deploy/README.md, Monitoring). setup asks for the
+# first; this adds more. Dev's Dozzle has none: Caddy serves it on 127.0.0.1 only.
+#
+# The password is typed twice, without echo, and reaches Dozzle's own `generate` on
+# stdin, never on a command line. Dozzle hashes it (bcrypt), and the user is added to
+# DATA_DIR/dozzle/users.yml. A user already there is refused: remove their entry from
+# users.yml first to replace them. Then `bin/restart dozzle`.
+# shellcheck source=_lib.sh
+. "$(dirname "$0")/_lib.sh"
+# shellcheck source=../lib/dozzle.sh
+. "$DEPLOY_DIR/lib/dozzle.sh"
+
+is_dev && die "dev's Dozzle has no login: Caddy serves it on 127.0.0.1 only"
+[ $# -eq 1 ] || die "usage: bin/dozzle-user NAME"
+[ -t 0 ] || die "the password is typed, so run this in a terminal"
+
+dir="$(env_get DATA_DIR "$STACK_ROOT/data")/dozzle"
+[ -d "$dir" ] || die "$dir doesn't exist: deploy/setup server creates it"
+[ -w "$dir" ] || die "$dir isn't writable by $(id -un): deploy/setup server hands it to the deploy user"
+dozzle_add_user "$1" "$dir/users.yml"
+info "added $1 to $dir/users.yml. Dozzle reads it when it starts: bin/restart dozzle, or bin/start dozzle if it isn't running"

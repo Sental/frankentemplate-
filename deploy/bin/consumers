@@ -2,14 +2,19 @@
 # bin/consumers list | status | restart
 #   list     every consumer the installed modules declare, marked with whether
 #            MAGENTO_CONSUMERS runs it. Configured names that nothing declares are
-#            flagged: Supervisor would retry them until it gives up.
-#   status   Supervisor's view of the running consumers
-#   restart  recreates the consumers container, so .env changes take effect
+#            flagged: Supervisor would retry them without end, and the consumers
+#            container would show unhealthy.
+#   status   the running consumers: Supervisor's view, or with CONSUMERS_RUNNER=cron
+#            the consumer processes in the cron container
+#   restart  recreates the container that runs them (consumers, or cron with
+#            CONSUMERS_RUNNER=cron), so .env changes take effect
 #
 # Adding a consumer is one entry in MAGENTO_CONSUMERS in .env, then
 # `bin/consumers restart`. No image rebuild.
 # shellcheck source=_lib.sh
 . "$(dirname "$0")/_lib.sh"
+
+runner=$(env_get CONSUMERS_RUNNER supervisor)
 
 case "${1:-list}" in
     list)
@@ -32,10 +37,29 @@ case "${1:-list}" in
         done
         ;;
     status)
-        compose exec -T "$(service consumers)" supervisorctl -c /tmp/supervisord.conf status
+        if [ "$runner" = cron ]; then
+            info "CONSUMERS_RUNNER=cron: cron starts each consumer when its queue has messages, and it exits once the queue is empty. Running now in $(service cron):"
+            # The image has no ps, so the command lines come from /proc. Given several
+            # files, head prints a "==> file <==" line before each one, so every process
+            # lands on its own line once tr turns the NULs into spaces. A process that
+            # ends between the glob and the read is skipped, and the trailing `true`
+            # keeps that from failing the whole listing. The glob expands inside the
+            # container.
+            procs=$(compose exec -T "$(service cron)" sh -c \
+                'head -c 4096 /proc/[0-9]*/cmdline 2>/dev/null; true' | tr '\0' ' ')
+            running=$(grep -F 'queue:consumers:start' <<< "$procs" || true)
+            printf '%s\n' "${running:-  none}"
+        else
+            compose exec -T "$(service consumers)" supervisorctl -c /tmp/supervisord.conf status
+        fi
         ;;
     restart)
-        compose up -d --force-recreate "$(service consumers)"
+        if [ "$runner" = cron ]; then
+            # The list is in the cron container's env.php, written when it starts.
+            compose up -d --force-recreate "$(service cron)"
+        else
+            compose up -d --force-recreate "$(service consumers)"
+        fi
         ;;
     *)
         die "usage: bin/consumers list | status | restart"

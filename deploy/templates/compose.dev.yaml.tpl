@@ -19,6 +19,18 @@ x-logging: &logging
     max-size: "${LOG_MAX_SIZE:-10m}"
     max-file: "${LOG_MAX_FILE:-5}"
 
+# Cron's and the consumers' health: every Supervisor program running, or the container
+# idle on purpose (deploy/config/app/supervisor-health.sh). Nothing restarts on it:
+# Supervisor keeps retrying a failing program itself. compose.server.yaml has the same,
+# and says why the timings are what they are.
+x-supervisor-health: &supervisor-health
+  test: ["CMD", "stack-health"]
+  interval: 30s
+  timeout: 10s
+  retries: 3
+  start_period: 60s
+  start_interval: 5s
+
 # What every dev PHP role adds to the abstract {{PROJECT}}-php.
 x-dev-php: &dev-php
   scale: 1
@@ -86,9 +98,8 @@ services:
     # Built by the app service above. `never` stops Compose trying to pull a local tag.
     pull_policy: never
     command: ["cron"]
-    # Cron serves no HTTP; the inherited health check doesn't apply.
-    healthcheck:
-      disable: true
+    # Cron serves no HTTP, so the inherited check is replaced with Supervisor's.
+    healthcheck: *supervisor-health
 
   {{PROJECT}}-consumers:
     extends:
@@ -98,8 +109,7 @@ services:
     container_name: {{PROJECT}}-consumers
     pull_policy: never
     command: ["consumers"]
-    healthcheck:
-      disable: true
+    healthcheck: *supervisor-health
 
   # Caddy also joins the backend network, to reach the app (for the Varnish bypass)
   # and the tools.
@@ -139,8 +149,12 @@ services:
       # Only this project's containers, not everything on the Docker host.
       DOZZLE_FILTER: label=com.docker.compose.project={{PROJECT}}
       DOZZLE_NO_ANALYTICS: "true"
+      # For alert destinations, as ${ALERT_WEBHOOK_URL}. Only Dozzle gets it.
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Its alert rules and settings, kept across a recreate.
+      - dozzle_data:/data
     networks:
       - backend
 
@@ -193,3 +207,4 @@ services:
 
 volumes:
   mailpit_data: {}
+  dozzle_data: {}

@@ -54,7 +54,7 @@ server_memory_check() {
     fi
     host_mib=$(( host_kib / 1024 ))
     for spec in APP_MEM_LIMIT:3g:2 CRON_MEM_LIMIT:2g:1 CONSUMERS_MEM_LIMIT:2g:1 \
-                MARIADB_MEM_LIMIT:2g:1 OPENSEARCH_MEM_LIMIT:3g:1; do
+                MARIADB_MEM_LIMIT:2g:1 OPENSEARCH_MEM_LIMIT:3g:1 DOZZLE_MEM_LIMIT:256m:1; do
         IFS=: read -r key def count <<< "$spec"
         value=$(env_get "$key" "$def")
         if ! mib=$(mem_mib "$value"); then
@@ -222,26 +222,60 @@ server_firewall() {
 }
 
 # server_data_dirs DATA_DIR: owned the way each container needs. MariaDB runs as uid
-# 999; Magento in the prod image as www-data, uid 33.
+# 999; Magento in the prod image as www-data, uid 33. Dozzle's (its users and alert
+# rules) is private: server_stack_owner hands it to the deploy user, whose bin/dozzle-user
+# writes the users, and Dozzle reads it as the container's root.
 server_data_dirs() {
     local data=$1
     if [ "${STACK_ONLY:-0}" = "1" ]; then
         local d
-        for d in mysql media var; do
+        for d in mysql media var dozzle; do
             [ -d "$data/$d" ] || server_need "the data directory $data/$d"
         done
         return 0
     fi
     install -d -m 0750 -o 999 -g 999 "$data/mysql"
     install -d -m 2775 -o 33 -g 33 "$data/media" "$data/var"
+    install -d -m 0700 "$data/dozzle"
     info "data directories under $data: present"
+}
+
+# server_dozzle_login DATA_DIR [FILE]: gives the server's Dozzle its first login, which
+# it needs to start (lib/dozzle.sh). A users.yml already there (a re-run) is kept. FILE
+# (--dozzle-users) is a users.yml made elsewhere, by bin/dozzle-user or Dozzle's
+# `generate`; without it, setup asks for a name and a password, which needs a terminal.
+# Run after bin/render: the login is made with generate, through compose.
+server_dozzle_login() {
+    local dir="$1/dozzle" from=${2:-} name
+    local file="$dir/users.yml"
+    if [ -f "$file" ]; then
+        if [ -n "$from" ]; then
+            warn "--dozzle-users applies only when Dozzle has no login yet, and $file has its logins: ignoring it"
+        fi
+        info "Dozzle's logins: $file (kept)"
+        return 0
+    fi
+    [ -w "$dir" ] || die "$dir isn't writable by $(id -un), so Dozzle's login can't be stored"
+    if [ -n "$from" ]; then
+        if [ ! -f "$from" ] || [ ! -r "$from" ]; then die "--dozzle-users $from isn't a readable file"; fi
+        grep -q '^users:' "$from" || die "--dozzle-users $from isn't a Dozzle users.yml: it has no 'users:' line"
+        install -m 0600 "$from" "$file"
+        info "Dozzle's logins: copied from $from to $file"
+        return 0
+    fi
+    [ -t 0 ] || die "Dozzle needs a login on a server, and its password is typed: re-run setup in a terminal, or pass --dozzle-users FILE (deploy/README.md, Monitoring)"
+    info "Dozzle (the container logs and the alerts) needs a login on a server. bin/dozzle-user adds more later."
+    read -r -p "Dozzle login name: " name
+    dozzle_add_user "$name" "$file"
+    info "Dozzle's logins: $name added to $file"
 }
 
 # server_stack_owner USER DATA_DIR: hands the deploy user what CI's deploy writes as that
 # user. The sync replaces deploy/; bin/render renames new files into the stack root and
 # .stack/, reads .stack/opensearch/hashes.env and rewrites .env; bin/release writes .env,
-# .stack/release and the snapshots. Membership of the docker group already makes the user
-# root's equal on this host, so this grants nothing new. Two things keep their owners:
+# .stack/release and the snapshots; bin/dozzle-user writes Dozzle's users. Membership of
+# the docker group already makes the user root's equal on this host, so this grants
+# nothing new. Two things keep their owners:
 # OpenSearch's certificates and CA key, which OpenSearch's uid reads, and the data
 # directories (MariaDB's and www-data's). setup runs this last, because its own renders,
 # as root, replace files with root's.
@@ -256,7 +290,12 @@ server_stack_owner() {
         fi
         return 0
     fi
-    install -d -m 0700 -o "$user" -g "$user" "$data/snapshots"
+    install -d -m 0700 -o "$user" -g "$user" "$data/snapshots" "$data/dozzle"
+    # Written as root by server_dozzle_login and server_dozzle_alerts. bin/dozzle-user reads
+    # users.yml to add a user. Dozzle, as root, still rewrites notifications.yml.
+    for path in "$data/dozzle/users.yml" "$data/dozzle/notifications.yml"; do
+        if [ -f "$path" ]; then chown "$user:$user" "$path"; fi
+    done
     install -d -m 0755 -o "$user" -g "$user" "$stack/release"
     chown "$user:$user" "$STACK_ROOT" "$stack" "$ENV_FILE"
     for path in "$STACK_ROOT"/compose*.yaml "$stack/opensearch/hashes.env"; do
@@ -265,5 +304,5 @@ server_stack_owner() {
     for path in "$STACK_ROOT/deploy" "$stack/caddy" "$stack/varnish" "$stack/opensearch/security" "$stack/release"; do
         if [ -e "$path" ]; then chown -R "$user:$user" "$path"; fi
     done
-    info "handed to '$user' for CI's deploy: the project root, .env, the compose files, deploy/, .stack/ except OpenSearch's certificates, and $data/snapshots"
+    info "handed to '$user' for CI's deploy: the project root, .env, the compose files, deploy/, .stack/ except OpenSearch's certificates, $data/snapshots, and $data/dozzle with its users.yml"
 }

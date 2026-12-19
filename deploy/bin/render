@@ -50,6 +50,10 @@ render_file() {
         # (an `&` in a value stays an `&`).
         content=${content//"{{$name}}"/"${TOKENS[$name]}"}
     done
+    # A token that renders empty on the template's last line (STORE_ALIASES_SITE) would
+    # leave a blank line at the end, which Caddy reports as unformatted at every reload.
+    # The printf below adds the one final newline.
+    while [[ $content == *$'\n' ]]; do content=${content%$'\n'}; done
     leftover=$(grep -oE '\{\{[A-Z_]+\}\}' <<< "$content" | sort -u | tr '\n' ' ' || true)
     [ -z "$leftover" ] || die "deploy/templates/$template: no value for ${leftover% }"
     mkdir -p "$(dirname "$output")"

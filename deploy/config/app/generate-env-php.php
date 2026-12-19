@@ -23,7 +23,8 @@
  */
 declare(strict_types=1);
 
-const ENV_PHP = '/app/app/etc/env.php';
+const MAGENTO_ROOT = '/app';
+const ENV_PHP = MAGENTO_ROOT . '/app/etc/env.php';
 
 /**
  * Magento core cache types. They're always written, because Magento treats a type
@@ -32,6 +33,16 @@ const ENV_PHP = '/app/app/etc/env.php';
  * same file, so the list exists only once.
  */
 define('CORE_CACHE_TYPES', require __DIR__ . '/core-cache-types.php');
+
+/** cronGroups(): the one parser for CRON_GROUPS, shared with stack-entrypoint. */
+require_once __DIR__ . '/cron-schedule.php';
+
+/**
+ * How many minutes past a cron group's longest gap its rows are generated ahead and
+ * kept, when CRON_GROUPS gives it a minute list. It covers the group's own run taking a
+ * while: Magento checks a row's age when the run reaches that row, not when it starts.
+ */
+const CRON_GAP_MARGIN = 10;
 
 /** Keys whose values --diff masks, so diff output is safe to paste. */
 const SECRET_KEYS = ['password', 'key', 'http_auth_pwd', 'opensearch_password', 'id_salt'];
@@ -62,10 +73,62 @@ function listOf(string $value): array
     return array_values(array_filter(array_map('trim', preg_split('/[\s,]+/', $value) ?: []), 'strlen'));
 }
 
+/**
+ * Who starts the queue consumers (CONSUMERS_RUNNER), as Magento's two settings.
+ *
+ *  - supervisor: the consumers service keeps one process per MAGENTO_CONSUMERS entry
+ *    running, each waiting for messages. Cron must not start them too: Supervisor's
+ *    processes take no lock (only cron's --single-thread does), so cron's lock check
+ *    can't see them and would start a second copy of each.
+ *  - cron: the consumers_runner job, in the cron group `consumers`, starts each listed
+ *    consumer when its queue has messages (Magento's only_spawn_when_message_available,
+ *    left at its default), and the consumer exits once its queue is empty. Nothing
+ *    runs between batches, which is the point on a small server.
+ *
+ * MAGENTO_CONSUMERS is what runs in both modes, and empty means none. Magento reads an
+ * empty `consumers` list as every consumer, so an empty list turns the cron runner off
+ * rather than being passed through.
+ *
+ * @return array{0: array, 1: int} cron_consumers_runner, and queue/consumers_wait_for_messages
+ */
+function consumersRunner(): array
+{
+    $runner = env('CONSUMERS_RUNNER', 'supervisor');
+    if (!in_array($runner, ['supervisor', 'cron'], true)) {
+        throw new RuntimeException("CONSUMERS_RUNNER must be supervisor or cron, not '$runner'");
+    }
+    if ($runner === 'supervisor') {
+        return [['cron_run' => false], 1];
+    }
+    if (!array_key_exists('consumers', cronGroups(env('CRON_GROUPS', 'default index')))) {
+        throw new RuntimeException(
+            'CONSUMERS_RUNNER=cron needs the consumers group in CRON_GROUPS: its consumers_runner job is what starts them'
+        );
+    }
+    $consumers = listOf(env('MAGENTO_CONSUMERS'));
+    if ($consumers === []) {
+        return [['cron_run' => false], 0];
+    }
+    $maxMessages = env('CONSUMER_MAX_MESSAGES', '1000');
+    if (!ctype_digit($maxMessages) || (int) $maxMessages < 1) {
+        throw new RuntimeException("CONSUMER_MAX_MESSAGES must be a whole number above 0, not '$maxMessages'");
+    }
+    return [
+        [
+            'cron_run' => true,
+            // A consumer's own maxMessages (queue_consumer.xml) takes precedence over this.
+            'max_messages' => (int) $maxMessages,
+            'consumers' => $consumers,
+        ],
+        0,
+    ];
+}
+
 /** Builds the env.php array. Every value comes from the environment. */
 function buildConfig(): array
 {
     $cryptKey = required('CRYPT_KEY');
+    [$cronConsumersRunner, $waitForMessages] = consumersRunner();
 
     // On a server each colour gets its own cache namespace. While blue and green
     // overlap during a release, the new code must not overwrite cache entries the old
@@ -198,10 +261,12 @@ function buildConfig(): array
                 'password' => required('RABBITMQ_PASSWORD'),
                 'virtualhost' => env('RABBITMQ_VHOST', '/'),
             ],
-            'consumers_wait_for_messages' => 1,
-            // The consumers service runs them; cron must not start a second copy.
-            'consumers_runner' => ['cron_run' => false],
+            // 1 keeps a consumer waiting for messages; 0 ends it once its queue is empty.
+            'consumers_wait_for_messages' => $waitForMessages,
         ],
+        // Read from here, not from `queue`: an earlier `queue/consumers_runner/cron_run`
+        // had no reader, so Magento's default (cron starts the consumers) applied.
+        'cron_consumers_runner' => $cronConsumersRunner,
         'lock' => ['provider' => 'db'],
         'db_logger' => [
             'output' => env('DB_QUERY_LOG', 'disabled'),
@@ -274,7 +339,7 @@ function systemDefaults(string $fpc): array
             'access_list' => required('VARNISH_BACKEND_HOST'),
             'backend_host' => required('VARNISH_BACKEND_HOST'),
             'backend_port' => '80',
-            'grace_period' => '300',
+            'grace_period' => '900',
         ];
     }
 
@@ -317,7 +382,151 @@ function systemDefaults(string $fpc): array
         ];
     }
 
+    $cron = cronSchedules();
+    if ($cron !== []) {
+        $system['system']['cron'] = $cron;
+    }
+
     return $system;
+}
+
+/**
+ * Magento's schedule settings for each cron group that CRON_GROUPS gives a minute list,
+ * as system/cron/<group> values.
+ *
+ * Magento creates a group's schedule rows only during a run of that group, from that
+ * moment up to schedule_ahead_for minutes ahead, at most once every
+ * schedule_generate_every minutes. A row older than schedule_lifetime when a run reaches
+ * it is marked missed. The settings a group ships with assume it runs every minute:
+ * index has 4 minutes ahead and a 2-minute lifetime, so with index=15,20,25 the row of an
+ * hourly job due at :00 would never be created. For each group with a minute list:
+ *
+ *  - schedule_ahead_for and schedule_lifetime become its longest gap between minutes
+ *    (round the hour) plus CRON_GAP_MARGIN. Every row due before the next run then exists,
+ *    and is still due when that run reaches it.
+ *  - schedule_generate_every becomes at most its shortest gap, so every run creates rows.
+ *
+ * None goes below what the group ships with (or above, for generate_every), and a setting
+ * is written only when it differs from that. A value written here overrides one saved in
+ * the admin, which then shows the field locked.
+ *
+ * A job that runs every minute gets a row for every minute. One runs at each of the
+ * group's minutes, and the rest end as missed: history, not failures, and Magento's
+ * history cleanup removes them.
+ *
+ * @return array<string, array<string, string>> group => settings
+ */
+function cronSchedules(): array
+{
+    $listed = array_filter(
+        cronGroups(env('CRON_GROUPS', 'default index')),
+        static fn(array $minutes): bool => $minutes !== []
+    );
+    if ($listed === []) {
+        return [];
+    }
+    $shipped = shippedCronGroups();
+    if ($shipped === null) {
+        // Cron doesn't run before the code is installed (stack-entrypoint waits for it).
+        fwrite(STDERR, '[generate-env-php] no installed code under ' . MAGENTO_ROOT
+            . ", so CRON_GROUPS' minute lists get their schedule settings at the next start\n");
+        return [];
+    }
+
+    $settings = [];
+    foreach ($listed as $group => $minutes) {
+        if (!isset($shipped[$group])) {
+            throw new RuntimeException(
+                "CRON_GROUPS: no enabled module defines the cron group $group (etc/cron_groups.xml), "
+                . "so its minute list can't be applied"
+            );
+        }
+        $gaps = [];
+        foreach ($minutes as $i => $minute) {
+            $gaps[] = ($minutes[$i + 1] ?? $minutes[0] + 60) - $minute;
+        }
+        $ships = $shipped[$group];
+        $wanted = [
+            'schedule_generate_every' => min($ships['schedule_generate_every'] ?? PHP_INT_MAX, min($gaps)),
+            'schedule_ahead_for' => max($ships['schedule_ahead_for'] ?? 0, max($gaps) + CRON_GAP_MARGIN),
+            'schedule_lifetime' => max($ships['schedule_lifetime'] ?? 0, max($gaps) + CRON_GAP_MARGIN),
+        ];
+        foreach ($wanted as $setting => $value) {
+            if ($value !== ($ships[$setting] ?? null)) {
+                $settings[$group][$setting] = (string) $value;
+            }
+        }
+    }
+    return $settings;
+}
+
+/**
+ * The schedule settings each cron group ships with, read as Magento reads them: the
+ * etc/cron_groups.xml of every enabled module in app/etc/config.php's order, a later
+ * module's value replacing an earlier one's. The modules come from Composer's
+ * installed.json (each package's registration.php files) and app/code, so no Magento
+ * code runs.
+ *
+ * @return array<string, array<string, int>>|null group => settings; null before the code
+ *                                                 and app/etc/config.php are there
+ */
+function shippedCronGroups(): ?array
+{
+    $installedJson = MAGENTO_ROOT . '/vendor/composer/installed.json';
+    $configPhp = MAGENTO_ROOT . '/app/etc/config.php';
+    if (!is_file($installedJson) || !is_file($configPhp)) {
+        return null;
+    }
+    $installed = json_decode((string) file_get_contents($installedJson), true);
+    $config = include $configPhp;
+    if (!is_array($installed) || !is_array($config)) {
+        throw new RuntimeException("can't read the module list from $installedJson and $configPhp");
+    }
+
+    $registrations = glob(MAGENTO_ROOT . '/app/code/*/*/registration.php') ?: [];
+    foreach ($installed['packages'] ?? $installed as $package) {
+        $dir = MAGENTO_ROOT . '/vendor/composer/' . ($package['install-path'] ?? '../' . $package['name']);
+        foreach ($package['autoload']['files'] ?? [] as $file) {
+            if (basename($file) === 'registration.php') {
+                $registrations[] = $dir . '/' . $file;
+            }
+        }
+    }
+    $modules = [];
+    foreach ($registrations as $registration) {
+        // Themes, language packs and libraries register too, without a module.xml.
+        $moduleXml = dirname($registration) . '/etc/module.xml';
+        if (!is_file($moduleXml)) {
+            continue;
+        }
+        $xml = simplexml_load_file($moduleXml);
+        if ($xml === false || !isset($xml->module['name'])) {
+            throw new RuntimeException("$moduleXml has no module name");
+        }
+        $modules[(string) $xml->module['name']] = dirname($registration);
+    }
+
+    $groups = [];
+    foreach ($config['modules'] ?? [] as $name => $enabled) {
+        $file = isset($modules[$name]) ? $modules[$name] . '/etc/cron_groups.xml' : '';
+        if ((int) $enabled !== 1 || $file === '' || !is_file($file)) {
+            continue;
+        }
+        $xml = simplexml_load_file($file);
+        if ($xml === false) {
+            throw new RuntimeException("$file isn't valid XML");
+        }
+        foreach ($xml->group as $group) {
+            $id = (string) $group['id'];
+            $groups[$id] ??= [];
+            foreach (['schedule_generate_every', 'schedule_ahead_for', 'schedule_lifetime'] as $setting) {
+                if (isset($group->$setting)) {
+                    $groups[$id][$setting] = (int) $group->$setting;
+                }
+            }
+        }
+    }
+    return $groups;
 }
 
 /** Every managed cache type, enabled unless MAGENTO_CACHE_DISABLED lists it. */

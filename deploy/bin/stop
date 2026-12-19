@@ -1,24 +1,55 @@
 #!/usr/bin/env bash
 # bin/stop [-v]
-# Stops and removes the stack's containers. Named volumes (the database, unless
-# MARIADB_DATA points elsewhere; RabbitMQ; OpenSearch; sessions) are kept.
-# -v also deletes those volumes, and asks you to type the project name first.
+# bin/stop <service>...
+# With no service: stops and removes the stack's containers. Named volumes (the
+# database, unless MARIADB_DATA points elsewhere; RabbitMQ; OpenSearch; sessions) are
+# kept. -v also deletes those volumes, and asks you to type the project name first.
 # STACK_YES=1 skips the question, for scripts that mean it.
+# With services (short names, as bin/start takes them): stops just those and keeps
+# their containers; bin/start <service> starts them again. A name the stack doesn't
+# have stops here, rather than stopping nothing. Options, -v included, are only for
+# the whole stack: deleting one service's volumes isn't something to do in passing.
 # shellcheck source=_lib.sh
 . "$(dirname "$0")/_lib.sh"
 
-for arg in "$@"; do
-    case "$arg" in
-        -v|--volumes)
-            name=$(project)
-            if [ "${STACK_YES:-0}" != "1" ]; then
-                [ -t 0 ] || die "-v deletes this project's volumes. Run it in a terminal, or set STACK_YES=1"
-                warn "-v deletes every named volume of project '$name', including its database unless MARIADB_DATA is set"
-                read -r -p "Type the project name to confirm: " answer
-                [ "$answer" = "$name" ] || die "not confirmed; nothing deleted"
-            fi
+all=("$@")
+volumes=0
+options=()
+services=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -v|--volumes) volumes=1; options+=("$1") ;;
+        -t|--timeout)
+            [ $# -ge 2 ] || die "$1 needs a number of seconds"
+            options+=("$1" "$2")
+            shift
             ;;
+        -*) options+=("$1") ;;
+        *) services+=("$1") ;;
     esac
+    shift
 done
 
-compose down "$@"
+if [ "${#services[@]}" -gt 0 ]; then
+    [ "${#options[@]}" -eq 0 ] \
+        || die "options (${options[*]}) are only for the whole stack: bin/stop <service>... takes service names alone"
+    map_args "${services[@]}"
+    known=$(compose config --services)
+    for service in "${MAPPED[@]}"; do
+        grep -qxF -- "$service" <<< "$known" || die "$(project) has no service $service"
+    done
+    compose stop "${MAPPED[@]}"
+    exit 0
+fi
+
+if [ "$volumes" -eq 1 ]; then
+    name=$(project)
+    if [ "${STACK_YES:-0}" != "1" ]; then
+        [ -t 0 ] || die "-v deletes this project's volumes. Run it in a terminal, or set STACK_YES=1"
+        warn "-v deletes every named volume of project '$name', including its database unless MARIADB_DATA is set"
+        read -r -p "Type the project name to confirm: " answer
+        [ "$answer" = "$name" ] || die "not confirmed; nothing deleted"
+    fi
+fi
+
+compose down "${all[@]}"

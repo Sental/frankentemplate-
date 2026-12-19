@@ -153,10 +153,11 @@ Every service, container and hostname is `<project>-<service>`, where `<project>
 | Short name | |
 | --- | --- |
 | `app` | the FrankenPHP app. On a server, it means the active colour, `app-blue` or `app-green`. |
-| `cron`, `consumers` | Magento's cron and queue consumers, in the app image |
+| `cron`, `consumers` | Magento's cron and queue consumers, in the app image. Cron runs one Supervisor program per `CRON_GROUPS` entry, each every minute or at its own minutes of the hour (`.env.example`). With `CONSUMERS_RUNNER=cron`, cron starts the consumers and `consumers` sits idle. |
 | `caddy`, `varnish` | the edge and the full-page cache |
 | `mariadb`, `valkey-session`, `valkey-cache`, `rabbitmq`, `opensearch` | the data services |
-| `log-tailer`, `dozzle`, `mailpit`, `phpmyadmin`, `opensearch-dashboards` | dev only |
+| `dozzle` | the container logs and the alerts. On a server it has no public route and asks for a login ([Monitoring](#monitoring)). |
+| `log-tailer`, `mailpit`, `phpmyadmin`, `opensearch-dashboards` | dev only |
 
 `PROJECT_NAME` is lowercase letters and digits with single hyphens between them, at most 41 characters,
 so that the longest name still fits in a hostname. There are no underscores anywhere, because a
@@ -183,7 +184,7 @@ On a dev machine, what setup does depends on what it finds:
 | Command | |
 | --- | --- |
 | `bin/start [service…]` | render, start (or recreate, so `.env` changes apply), then reload Caddy |
-| `bin/stop [-v]` | stop and remove the containers. `-v` also deletes the volumes, after you type the project name. |
+| `bin/stop [-v]`, `bin/stop <service…>` | with no service: stop and remove the containers, and `-v` also deletes the volumes, after you type the project name. With services: stop just those and keep their containers; `bin/start <service>` starts them again. |
 | `bin/restart [service…]` | restart in place, keeping the container's config. In worker mode, PHP changes need `bin/restart app`. |
 | `bin/status` | containers, state and health |
 | `bin/log [service…]` | follow logs (default: the app). `TAIL=n` sets how many earlier lines to show first. |
@@ -199,7 +200,9 @@ On a dev machine, what setup does depends on what it finds:
 | `bin/deploy` | dev: setup:upgrade, di:compile, theme builds, static content for `LOCALES`, cache flush, PHP restart |
 | `bin/release <image>`, `bin/release --rollback` | servers: put an image live, or the one from before the last release back ([Releases](#releases)) |
 | `bin/phpunit …` | PHPUnit, from `dev/tests/unit` |
-| `bin/consumers list\|status\|restart` | which consumers exist and which `MAGENTO_CONSUMERS` runs, Supervisor's view, a restart |
+| `bin/consumers list\|status\|restart` | which consumers exist and which `MAGENTO_CONSUMERS` runs; the running ones; a restart of the container that runs them |
+| `bin/dozzle-alerts` | servers: seed Dozzle with the template's alert rules, once, the step setup runs ([Monitoring](#monitoring)) |
+| `bin/dozzle-user <name>` | servers: add a login to Dozzle, with a password you type ([Monitoring](#monitoring)) |
 | `bin/xdebug on [mode]\|off\|status` | dev: Xdebug, triggered per request |
 | `bin/varnish on\|off\|status` | dev: send the store through Varnish, or straight to the app |
 | `bin/watch on\|off\|status` | dev: restart the workers whenever code changes |
@@ -222,8 +225,10 @@ On a dev machine, what setup does depends on what it finds:
   dev and 8/4/2 on servers. Every thread boots its own Magento, so these set both the first-start time and
   the app's memory.
   - **On servers,** `APP_MEM_LIMIT` (for each app colour), `CRON_MEM_LIMIT`, `CONSUMERS_MEM_LIMIT`,
-    `MARIADB_MEM_LIMIT` and `OPENSEARCH_MEM_LIMIT` cap the containers. `setup server` warns when the caps
-    add up to more than the host's RAM during a release.
+    `MARIADB_MEM_LIMIT`, `OPENSEARCH_MEM_LIMIT` and `DOZZLE_MEM_LIMIT` cap the containers. `setup server`
+    warns when the caps add up to more than the host's RAM during a release. With `CONSUMERS_RUNNER=cron`
+    the consumers run in the cron container, so `CRON_MEM_LIMIT` covers them, and the idle consumers
+    container needs little.
   - `.env.example` has the sizing rule and what was measured in prod mode: about 35 MiB per web thread,
     about one web thread per CPU core, and OpenSearch's cap at least 1 GiB above its heap.
 
@@ -236,10 +241,11 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
   pulled, a throwaway container of it says whether the schema or the config needs work, a release that
   changes the schema takes a snapshot of the database, and cron and the consumers stop.
 - **In the window, Varnish answers from its cache only.** Its backend is forced sick, so it serves every
-  page it has cached, including pages past their TTL (three days' grace). Everything else fails:
-  uncached pages, the cart, checkout and the admin. The window covers stopping the app, the throwaway
-  container's work (`setup:upgrade` when the schema changes, otherwise a cache flush), the new app's
-  boot, the smoke check and a VCL reload. `bin/release` prints how long it lasted.
+  page it has cached, including pages up to 15 minutes past their TTL (its grace). Everything else
+  fails: uncached pages, pages further past their TTL, the cart, checkout and the admin. The window
+  covers stopping the app, the throwaway container's work (`setup:upgrade` when the schema changes,
+  otherwise a cache flush), the new app's boot, the smoke check and a VCL reload. `bin/release` prints
+  how long it lasted.
 - **A release that changes the schema keeps the window open for the whole of `setup:upgrade`.** That
   includes every module's recurring scripts, which run whatever the release changed:
   - `Magento_Indexer` recreates the database triggers of every indexer on "Update by Schedule".
@@ -267,6 +273,11 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
 - **Before the window:** nothing has changed, and `bin/release` says why.
 - **In the window:** the image that was live goes back, in the same window, and `bin/release` fails
   naming the cause. A failed `--rollback` isn't undone.
+- **After the window:** the release is public, but cron or the consumers didn't become healthy on the new
+  image, about 2 minutes after they started. `bin/release` fails with "… is live, but cron and the
+  consumers didn't start". Nothing rolls back: the new image stays live, and Supervisor keeps retrying the
+  failing programs. [Monitoring](#monitoring) says how to find which one and why. Fix the cause and run
+  `bin/start cron consumers`, or put the previous image back with `bin/release --rollback`.
 - **If going back fails too,** the store stays in the window: Varnish answers from its cache, nothing
   reaches the app, and cron and the consumers are stopped. `bin/release` prints that state, including
   whether maintenance mode is on. Fix the cause, then run `bin/release` with an image that works; it opens
@@ -352,6 +363,106 @@ deploy once `DEPLOY_HOST` is set but another setting is missing.
 Caddy listens on 127.0.0.1 only. Dashboards runs only while `DEV_PROFILES` includes `search-ui`, which is
 the default. Set `DEV_PROFILES=none` to save its memory. `search.` then explains that it's off and how to
 turn it on.
+
+## Monitoring
+
+### Health
+
+The app, Varnish, the data services, cron and the consumers have health checks, and `bin/status` shows each
+one's state.
+
+- **Cron and the consumers are healthy** when every Supervisor program in them has been running for 30 s
+  or more, or when the container has nothing to run on purpose. An example of the second is consumers
+  with `CONSUMERS_RUNNER=cron`.
+  - The 30 s catches a program that fails after Supervisor counts it started (5 s). Supervisor restarts
+    such a program at once, so it's running most of the time. A consumer whose RabbitMQ is down does
+    this.
+  - So they're healthy no sooner than about 30 s after they start.
+  - A consumer restarts after `CONSUMER_MAX_MESSAGES`, and that alone never makes it unhealthy. Under
+    heavy load, restarts less than 30 s apart for 90 s in a row can, though nothing is wrong.
+- **When they go unhealthy:** a program that never stays up 30 s shows unhealthy about 2 minutes after
+  the container starts: the 60 s start period, then three failed checks 30 s apart. One that starts
+  failing later shows within about 90 s.
+- **Nothing restarts on an unhealthy container.** Supervisor retries a failing program itself, without
+  end.
+  - A program that fails within 5 s waits a second longer each time; after an hour of failures, it tries
+    about every 85 s.
+  - One that fails later is restarted at once.
+  - So a consumer whose RabbitMQ or database was down comes back by itself, soon after they do.
+- **setup and `bin/release` wait for cron and the consumers to be healthy.** setup starts them last,
+  after `setup:upgrade`, because a new RabbitMQ has no queues before it.
+- **To see which program failed:**
+  `docker inspect --format '{{range .State.Health.Log}}{{.Output}}{{end}}' <project>-consumers` (or
+  `-cron`). Then `bin/log consumers` shows why. A name in `MAGENTO_CONSUMERS` that no module declares never
+  starts; `bin/consumers list` flags it.
+
+### Dozzle: logs and alerts
+
+Dozzle shows this project's container logs, and sends the alerts.
+
+- **In dev,** it's at `https://logs.<domain>/`, through Caddy on 127.0.0.1, with no login.
+- **On a server,** it has no route through Caddy. It listens on the server's `127.0.0.1:DOZZLE_PORT`
+  (default 8080) and asks for a login.
+  - It holds the Docker socket, which is root on the host, and its pages show the logs, customer data
+    included.
+  - Shell and actions (starting, stopping and removing containers) are off.
+  - **`DOZZLE_MEM_LIMIT` caps it** (256 MiB; it peaked at 34). If it hits the cap, Docker restarts it,
+    and no alert is sent about that: Dozzle is the one that would send it.
+  - **It won't start without a login.** With no `DATA_DIR/dozzle/users.yml`, it exits, and Docker
+    restarts it in a loop.
+  - **setup asks for the first login,** a name and a password typed twice.
+    - Without a terminal, setup stops there, unless `--dozzle-users FILE` gives it a `users.yml` made
+      elsewhere.
+    - A re-run keeps the logins already there.
+  - **Add another login:** `bin/dozzle-user <name>`, then `bin/restart dozzle`. The password is typed, and
+    Dozzle stores only its bcrypt hash, in `DATA_DIR/dozzle/users.yml`.
+  - **A server set up before Dozzle was in the template** gets neither Dozzle nor its directory from the
+    sync or `bin/release`. In this order:
+    1. Create the directory for the deploy user:
+       `sudo install -d -m 0700 -o <deploy user> -g <deploy user> <DATA_DIR>/dozzle`.
+       Without it, Docker creates the directory owned by root, and `bin/dozzle-user` refuses it.
+    2. Add a login: `bin/dozzle-user <name>`.
+    3. Seed the alerts, if `ALERT_WEBHOOK_URL` and `ALERT_WEBHOOK_FORMAT` are set: `bin/dozzle-alerts`.
+    4. Start it: `bin/start dozzle`.
+  - **Open it** through an SSH tunnel: `ssh -L 8080:127.0.0.1:8080 <user>@<server>`, then
+    `http://localhost:8080/` on your machine.
+
+#### Alerts
+
+Dozzle's alerts are rules and a destination, on its Notifications page.
+
+- **The destination** posts to `ALERT_WEBHOOK_URL` in the format `ALERT_WEBHOOK_FORMAT` names.
+  - `slack`, `discord`, `ntfy` or `teams`. `teams` is for a Workflows URL, and is unverified.
+  - For ntfy, the URL is the topic's own, `https://ntfy.sh/<a long random topic>`. On a public ntfy
+    server, whoever knows the topic can read the alerts.
+  - The URL is a secret. Only the Dozzle container gets it, never a Magento one, and Dozzle's files
+    hold only `${ALERT_WEBHOOK_URL}`, which it expands when it sends.
+- **On a server, the template seeds the rules once.**
+  - setup writes `DATA_DIR/dozzle/notifications.yml` from `deploy/config/dozzle` when both settings
+    are set and there's no such file yet.
+  - `bin/dozzle-alerts` does the same alone: after setting the URL later, or on a server set up before
+    the alerts were in the template. It restarts Dozzle, which reads the file only when it starts.
+  - From then on the Notifications page owns the rules: change them there, and neither setup nor
+    `bin/dozzle-alerts` touches the file again.
+  - Dev isn't seeded. Its Notifications page works the same, and keeps its rules in a volume.
+- **The seeded rules,** each one for this project's containers only:
+
+  | Rule | Sends when | At most |
+  | --- | --- | --- |
+  | Container Unhealthy | a container's health check turns unhealthy | once a minute per container |
+  | Container Non-0 Exit | a container other than OpenSearch stops with an exit code other than 0 (a crash, or Docker killing it) | every 5 minutes per container |
+  | Out of memory | a container hits its memory limit | every 5 minutes per container |
+  | Supervisor Crash | Supervisor logs that a program in cron or the consumers exited when it shouldn't have | every 15 minutes per container |
+  | Container Healthy | a container's health check turns healthy, after a failure and on every normal start, release included | once a minute per container |
+  | OpenSearch Abnormal Exit | OpenSearch stops with an exit code other than 0 or 143. Its Java runtime exits 143 after every clean stop, so 143 isn't a crash there. | every 5 minutes |
+
+  - Compose's one-off containers are left out: the release's throwaway containers (its checks,
+    `setup:upgrade`, `cache:flush`) and `bin/dozzle-user`'s. A command that fails there, such as
+    `setup:db:status` reporting that an upgrade is due, isn't a failing service.
+  - Each message names the rule and the container, then Dozzle's detail: the event, or for Supervisor
+    Crash its exit line.
+- **Never add a rule that sends a Magento log line.** The logs carry customer data, and the message
+  leaves the server. The Supervisor Crash rule matches only Supervisor's own line.
 
 ## OpenSearch security
 

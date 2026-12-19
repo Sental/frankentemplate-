@@ -1,0 +1,28 @@
+# ALERT_WEBHOOK_FORMAT=discord: Dozzle's built-in Discord template, with the rule's name.
+dispatchers:
+    - id: 1
+      name: Alerts
+      type: webhook
+      url: ${ALERT_WEBHOOK_URL}
+      template: |-
+        {
+          "content": "{{ .Subscription.Name }}: {{ .Container.Name }}",
+          "embeds": [
+            {
+              "title": "{{ .Subscription.Name }}: {{ .Container.Name }}",
+              "description": "{{ .Detail }}",
+              "fields": [
+                {
+                  "name": "Host",
+                  "value": "{{ .Container.HostName }}",
+                  "inline": true
+                },
+                {
+                  "name": "Image",
+                  "value": "{{ .Container.Image }}",
+                  "inline": true
+                }
+              ]
+            }
+          ]
+        }
