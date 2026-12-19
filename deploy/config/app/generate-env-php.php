@@ -584,7 +584,9 @@ function export(mixed $value, int $depth = 1): string
 
 function writeAtomically(string $path, string $contents): void
 {
-    $tmp = $path . '.tmp.' . getmypid();
+    // Random, not the PID: in dev, app, cron and consumers share app/etc and start the
+    // generator at the same moment, each with the same PID in its own namespace.
+    $tmp = $path . '.tmp.' . bin2hex(random_bytes(6));
     if (file_put_contents($tmp, $contents, LOCK_EX) === false) {
         throw new RuntimeException("cannot write $tmp");
     }
