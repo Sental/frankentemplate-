@@ -84,7 +84,7 @@ repository's owner), and `base.name` names the dated runtime image it was built 
    | Where | Name | |
    | --- | --- | --- |
    | Repository variable | `PHP_VERSION` | required: 8.3, 8.4 or 8.5, the same as `.env` in dev |
-   | Repository variable | `THEME_PATHS`, `HOOK_ENV` | as in `.env`, when the shop uses them |
+   | Repository variable | `THEME_PATHS`, `HOOK_ENV`, `HOOK_GITLINKS` | as in `.env`, when the shop uses them |
    | Repository variable | `LOCALES`, `SCD_JOBS` | optional; default `en_US` and `1` |
    | Repository variable | `MAGENTO_ROOT`, `DEPLOY_DIR` | optional; default `src` and `deploy`. Use `.` and `deploy` when `deploy/` sits inside the Magento repository. |
    | Repository secret | `COMPOSER_AUTH_JSON` | recommended: the contents of an `auth.json` with a GitHub token, plus any private packages' credentials (see below). Repository-level, so pull request builds can use it too; a pull request from a fork gets no secrets. |
@@ -209,7 +209,7 @@ On a dev machine, what setup does depends on what it finds:
 | `bin/trust` | WSL: Windows hosts entries and trust for Caddy's local CA, behind one UAC prompt |
 | `bin/opensearch-security` | apply the rendered OpenSearch users, roles and mappings to the running cluster |
 | `bin/secrets init\|encrypt\|decrypt …` | encrypted copies of servers' `.env` ([README](secrets/README.md)) |
-| `bin/build [tag]` | rebuild the dev image, or build a prod image the way CI does |
+| `bin/build [tag]` | rebuild the dev image, or build a prod image as CI does, from the working tree |
 
 ## Configuration: .env and env.php
 

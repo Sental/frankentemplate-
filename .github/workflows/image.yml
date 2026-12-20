@@ -14,7 +14,7 @@
 # Settings -> Secrets and variables -> Actions (deploy/README.md, "Staging and production
 # images", describes each one):
 #   repository variables  PHP_VERSION (required), THEME_PATHS, LOCALES, SCD_JOBS, HOOK_ENV,
-#                         MAGENTO_ROOT (default src), DEPLOY_DIR (default deploy)
+#                         HOOK_GITLINKS, MAGENTO_ROOT (default src), DEPLOY_DIR (default deploy)
 #   repository secret     COMPOSER_AUTH_JSON, if the shop has private Composer packages
 #   environments `staging` and `production`:
 #     variable            IMAGE, e.g. sental90/myshop (a private Docker Hub repository)
@@ -82,6 +82,18 @@ jobs:
       - name: Check app/etc/config.php
         run: bash "$DEPLOY_DIR/lib/prod-build-check.sh" "$MAGENTO_ROOT" "$PHP_VERSION"
 
+      # HOOK_ENV, plus NAME=<commit> for each gitlink HOOK_GITLINKS names, read from the
+      # checkout because the build context has no .git (deploy/lib/hook-env.sh). Assigned
+      # first: inside echo "value=$(…)" a failure wouldn't fail the step.
+      - name: HOOK_ENV and the gitlinks' commits
+        id: hook
+        env:
+          HOOK_ENV: ${{ vars.HOOK_ENV }}
+          HOOK_GITLINKS: ${{ vars.HOOK_GITLINKS }}
+        run: |
+          value=$(bash "$DEPLOY_DIR/lib/hook-env.sh" "$MAGENTO_ROOT")
+          echo "value=$value" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v4
 
       - name: Build
@@ -98,7 +110,7 @@ jobs:
             THEME_PATHS=${{ vars.THEME_PATHS }}
             LOCALES=${{ vars.LOCALES || 'en_US' }}
             SCD_JOBS=${{ vars.SCD_JOBS || '1' }}
-            HOOK_ENV=${{ vars.HOOK_ENV }}
+            HOOK_ENV=${{ steps.hook.outputs.value }}
           # Only when set: the Dockerfile builds without credentials otherwise.
           secret-envs: ${{ secrets.COMPOSER_AUTH_JSON != '' && 'composer_auth=COMPOSER_AUTH_JSON' || '' }}
           push: false
@@ -138,6 +150,16 @@ jobs:
 
       - name: Check app/etc/config.php
         run: bash "$DEPLOY_DIR/lib/prod-build-check.sh" "$MAGENTO_ROOT" "$PHP_VERSION"
+
+      # As in the test job above.
+      - name: HOOK_ENV and the gitlinks' commits
+        id: hook
+        env:
+          HOOK_ENV: ${{ vars.HOOK_ENV }}
+          HOOK_GITLINKS: ${{ vars.HOOK_GITLINKS }}
+        run: |
+          value=$(bash "$DEPLOY_DIR/lib/hook-env.sh" "$MAGENTO_ROOT")
+          echo "value=$value" >> "$GITHUB_OUTPUT"
 
       # The dated runtime image PHP_VERSION picks, for the base.name label. Our images
       # carry the base images' labels otherwise.
@@ -186,7 +208,7 @@ jobs:
             THEME_PATHS=${{ vars.THEME_PATHS }}
             LOCALES=${{ vars.LOCALES || 'en_US' }}
             SCD_JOBS=${{ vars.SCD_JOBS || '1' }}
-            HOOK_ENV=${{ vars.HOOK_ENV }}
+            HOOK_ENV=${{ steps.hook.outputs.value }}
           secret-envs: ${{ secrets.COMPOSER_AUTH_JSON != '' && 'composer_auth=COMPOSER_AUTH_JSON' || '' }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}

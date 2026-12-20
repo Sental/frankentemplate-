@@ -18,6 +18,20 @@ variable inside it. For example, `HOOK_ENV="MODULE_REF=abc1234 BUILD_ID=42"` giv
 the hook `$MODULE_REF` and `$BUILD_ID`. CI passes it as a build argument; locally,
 `bin/build` reads `HOOK_ENV` from `.env`. Values may not contain spaces.
 
+`HOOK_GITLINKS` is for a module the repository holds as a gitlink: a commit of another
+repository, as a submodule is. A build hook that installs it needs that commit, but the
+build context has no `.git`, so the hook can't read it. `HOOK_GITLINKS` holds
+space-separated `NAME=PATH` pairs, each PATH relative to the Magento root. Before the
+build, `bin/build` and CI read the commit HEAD records for each PATH and add
+`NAME=<commit>` to `HOOK_ENV` (`lib/hook-env.sh`). For example,
+`HOOK_GITLINKS="MODULE_REF=app/code/Vendor/Module"` gives the hook `$MODULE_REF`. It's
+the committed gitlink: a move not yet committed isn't what the hook gets. In a local
+`bin/build`, though, the build context is the working tree: if the module's folder is
+checked out there, `COPY . .` copies that working copy over whatever the hook put at the
+same path. CI's checkout doesn't fetch submodules, so there the image holds the commit.
+The build stops before it starts if a pair isn't `NAME=PATH`, a NAME is already set,
+the Magento root isn't a git checkout, or a PATH isn't a gitlink in HEAD.
+
 `post-release.sh` runs on the host, and can use the stack's own wrappers
 (`"$STACK_ROOT/bin/magento" …`). `SCHEMA_UPGRADED` is `1` when the release ran
 `setup:upgrade`. The release is already public when the hook runs, so a hook that fails
@@ -29,8 +43,9 @@ makes `bin/release` fail without taking the release back.
   the release, and that's what should happen. Never `|| true` a step that matters.
 - **Idempotent.** A build hook runs on every uncached build, and a release hook on every
   release.
-- **No secrets in `HOOK_ENV`.** Build arguments are visible in the image history. Pass
-  credentials as BuildKit secrets, the way `composer_auth` is passed.
+- **No secrets in `HOOK_ENV`.** Build arguments are visible: BuildKit prints each `RUN`
+  line with them filled in, in the build's log. Pass credentials as BuildKit secrets, the
+  way `composer_auth` is passed.
 
 ## Writing one
 

@@ -3,9 +3,12 @@
 #   dev:     rebuilds the dev image on the newest published build image, as
 #            <project>-app:dev-<UTC datetime> (DEV_IMAGE_TAG in .env), and removes older
 #            dev tags except the one it replaces. Takes no tag. bin/start then uses it.
-#   server:  builds the prod image locally under <tag>, the way CI does: same
-#            Dockerfile, named deploy context, Composer credentials from
-#            <magento root>/auth.json as a BuildKit secret (never copied into a layer).
+#   server:  builds the prod image locally under <tag>, as CI does: same Dockerfile,
+#            named deploy context, Composer credentials from <magento root>/auth.json
+#            as a BuildKit secret (never copied into a layer). One difference: the
+#            build context is the working tree, so it holds files git doesn't track,
+#            where CI's checkout holds only committed ones. Dockerfile.dockerignore
+#            decides which of them reach the image.
 #            CI normally builds prod images; this exists for testing a build by hand.
 #            It needs a project that's been set up in dev, whose app/etc/config.php has
 #            its scopes, themes and i18n (bin/magento app:config:dump scopes themes i18n):
@@ -25,6 +28,10 @@ root=$(magento_root)
 # Checked first, so a project that isn't ready fails now, not minutes in at static content
 # deploy. CI runs the same check.
 bash "$DEPLOY_DIR/lib/prod-build-check.sh" "$root" "$(env_get PHP_VERSION 8.5)" || exit 1
+# HOOK_ENV, plus NAME=<commit> for each gitlink HOOK_GITLINKS names, read from git here
+# because the build context has no .git. CI runs the same script.
+hook_env=$(HOOK_ENV=$(env_get HOOK_ENV) HOOK_GITLINKS=$(env_get HOOK_GITLINKS) \
+    bash "$DEPLOY_DIR/lib/hook-env.sh" "$root") || exit 1
 
 args=(
     --build-context "deploy=$DEPLOY_DIR"
@@ -34,7 +41,7 @@ args=(
     --build-arg "THEME_PATHS=$(env_get THEME_PATHS)"
     --build-arg "LOCALES=$(env_get LOCALES en_US)"
     --build-arg "SCD_JOBS=$(env_get SCD_JOBS 1)"
-    --build-arg "HOOK_ENV=$(env_get HOOK_ENV)"
+    --build-arg "HOOK_ENV=$hook_env"
     -t "$tag"
 )
 if [ -f "$root/auth.json" ]; then
