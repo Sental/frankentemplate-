@@ -163,9 +163,14 @@ services:
       VARNISH_SIZE: ${VARNISH_SIZE:-256m}
       VARNISH_VCL_FILE: /etc/varnish/stack/default.vcl
     # Magento's X-Magento-Tags header can outgrow Varnish's 8 KB limit on large
-    # category pages, which then fail with a 503. These are Adobe's
-    # recommended values; raise them gradually if a 503 still appears.
-    command: ["-p", "http_resp_hdr_len=65536", "-p", "http_resp_size=98304", "-p", "workspace_backend=98304"]
+    # category pages, which then fail with a 503. Both http_resp values are Adobe's
+    # ("Troubleshooting 503 errors" in its knowledge base).
+    # workspace_backend isn't: Adobe sets it to 98304 too, which is too small. Varnish
+    # reads the headers and the start of the page in one go, up to http_resp_size bytes,
+    # into that workspace, and needs some of it left to handle the page (Varnish ticket
+    # 1739). With both at 98304, about 1 in 175 large uncached pages failed with a 503.
+    # Keep workspace_backend at least 64 KB above http_resp_size.
+    command: ["-p", "http_resp_hdr_len=65536", "-p", "http_resp_size=98304", "-p", "workspace_backend=196608"]
     volumes:
       - {{STACK_DIR}}/varnish:/etc/varnish/stack:ro
     networks:
