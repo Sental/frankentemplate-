@@ -6,17 +6,19 @@
 # Blue/green builds on this later, replacing the steps from "the app stops" to "the VCL
 # is reloaded".
 #
-# Before the window, with the store fully up:
+# Before the window, with the storefront fully up:
 #   1. The image is pulled unless it's on this host, and so is the one that's live, so
-#      a failed release can go back to it without a download.
-#   2. Varnish loads the rendered VCL as a check. A throwaway container of the image
-#      runs setup:db:status, queue:config:status and app:config:status, which say
-#      whether the schema, the queues or the config need work. A queue that the code
-#      declares and RabbitMQ doesn't have yet needs setup:upgrade too: nothing else
-#      declares queues.
-#   3. A release that needs setup:upgrade takes a snapshot of the database: the last
+#      a failed release can go back to it without a download. Varnish loads the
+#      rendered VCL as a check.
+#   2. Cron and the consumers stop. They stop before the throwaway container below
+#      starts, so the two never run at once: on a small server, a cron run and that
+#      container together are the release's peak in memory and CPU.
+#   3. A throwaway container of the image runs setup:db:status, queue:config:status and
+#      app:config:status, which say whether the schema, the queues or the config need
+#      work. A queue that the code declares and RabbitMQ doesn't have yet needs
+#      setup:upgrade too: nothing else declares queues.
+#   4. A release that needs setup:upgrade takes a snapshot of the database: the last
 #      resort if going back fails too.
-#   4. Cron and the consumers stop.
 # The window. Varnish's backend is forced sick: Varnish answers everything it has
 # cached, up to 15 minutes past its TTL too (its grace), and nothing reaches the app.
 #   5. The app stops.
@@ -34,10 +36,10 @@
 # checked (a warning only), cron and the consumers start on the image, and
 # deploy/hooks/post-release.sh runs.
 #
-# A step from 1 to 4 that fails stops the release, and nothing has changed. If a step
-# from 5 to 10 fails, the image that was live goes back the way --rollback puts it back,
-# inside the same window. If that fails too, bin/release stops and says what state the
-# store is in.
+# A step from 1 to 4 that fails stops the release, and nothing has changed: from step 2
+# on, cron and the consumers start again first. If a step from 5 to 10 fails, the image
+# that was live goes back the way --rollback puts it back, inside the same window. If
+# that fails too, bin/release stops and says what state the store is in.
 #
 # --rollback releases the image from before the last release. When its code needs the
 # schema changed back, its setup:upgrade runs with --data-restore=1: what the last
@@ -265,27 +267,32 @@ snapshot_dir() { printf '%s/snapshots' "$DATA_DIR"; }
 # snapshot_take: a dump of the database before a release that runs setup:upgrade. It's
 # the last resort, and only a person restores it: a restore loses every write made
 # after SNAPSHOT_AT. Taken before the window, so it costs the store no downtime.
+# Returns non-zero with FAILED saying why. It's called on the left of ||, where set -e
+# is off, so every step that can fail is checked here.
 snapshot_take() {
     local dir file db_bytes free_kib
     dir=$(snapshot_dir)
-    install -d -m 0700 "$dir" || die "can't create $dir for the snapshot. Nothing has changed."
+    install -d -m 0700 "$dir" || { FAILED="can't create $dir for the snapshot"; return 1; }
     # The dump mustn't fill the disk under a live database. The tables' size on disk is
     # more than their dump, compressed, needs.
     db_bytes=$("$STACK_ROOT/bin/mysql" -N -e \
         'SELECT COALESCE(SUM(data_length + index_length), 0) FROM information_schema.tables WHERE table_schema = DATABASE()') \
-        || die "can't read the database's size (above). Nothing has changed."
-    free_kib=$(df -Pk "$dir" | awk 'NR == 2 { print $4 }')
+        || { FAILED="can't read the database's size (above)"; return 1; }
+    free_kib=$(df -Pk "$dir" | awk 'NR == 2 { print $4 }') && [ -n "$free_kib" ] \
+        || { FAILED="can't read the free space in $dir"; return 1; }
     if [ "$(( free_kib * 1024 ))" -le "$db_bytes" ]; then
-        die "$dir has $(( free_kib / 1024 )) MiB free and the database takes $(( db_bytes / 1048576 )) MiB, so the snapshot might fill the disk. Free some space. Nothing has changed."
+        FAILED="$dir has $(( free_kib / 1024 )) MiB free and the database takes $(( db_bytes / 1048576 )) MiB, so the snapshot might fill the disk. Free some space"
+        return 1
     fi
     file="$dir/release-$(date -u +%Y%m%dT%H%M%SZ).sql.gz"
     SNAPSHOT_AT=$(utc_now)
     step "snapshot of the database: $file"
     if ! ( umask 077; "$STACK_ROOT/bin/mysqldump" | gzip > "$file.part" ); then
         rm -f "$file.part"
-        die "the snapshot failed (above). Nothing has changed."
+        FAILED="the snapshot failed (above)"
+        return 1
     fi
-    mv "$file.part" "$file"
+    mv "$file.part" "$file" || { FAILED="the snapshot couldn't be renamed from $file.part (above)"; return 1; }
     SNAPSHOT=$file
 }
 
@@ -311,6 +318,16 @@ background_start() {
     step "starting cron and the consumers on $(env_get APP_IMAGE_ACTIVE)"
     compose up -d --wait --no-deps "$CRON" "$CONSUMERS" || return 1
     BG_STOPPED=0
+}
+
+# before_window_failed: a step between stopping cron and the consumers and opening the
+# window failed, with FAILED saying why. Nothing else has changed, so they start again
+# before bin/release stops. If they don't, BG_STOPPED stays 1 and the exit trap says so.
+before_window_failed() {
+    if background_start; then
+        die "$FAILED. Nothing has changed."
+    fi
+    die "$FAILED. Cron and the consumers, stopped for the release, didn't start again (above)."
 }
 
 window_open() {
@@ -491,17 +508,13 @@ if [ -n "$GO_BACK_TO" ]; then
 fi
 oneoff_image_check "$IMAGE"
 vcl_check
-release_status "$IMAGE" || die "$FAILED. Nothing has changed."
-if [ "$KIND" = release ] && [ "$NEED_UPGRADE" = 1 ]; then
-    snapshot_take
-fi
 
-background_stop
-if ! window_open; then
-    # A failed start leaves BG_STOPPED at 1, and the exit trap says so.
-    background_start || true
-    die "Varnish's backend couldn't be forced sick (above). Nothing else has changed."
+background_stop || { FAILED="cron and the consumers didn't stop (above)"; before_window_failed; }
+release_status "$IMAGE" || before_window_failed
+if [ "$KIND" = release ] && [ "$NEED_UPGRADE" = 1 ]; then
+    snapshot_take || before_window_failed
 fi
+window_open || { FAILED="Varnish's backend couldn't be forced sick (above)"; before_window_failed; }
 if ! window_work "$IMAGE" "$KIND"; then
     recover "$IMAGE"
 fi

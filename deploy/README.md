@@ -237,9 +237,16 @@ On a dev machine, what setup does depends on what it finds:
 `bin/release <image>` puts an image live on a server, in place: the active colour's app is replaced by
 one on the new image. The comment at the top of `deploy/bin/release` lists every step.
 
-- **The store is fully up until the window opens.** Before it, with everything running, the image is
-  pulled, a throwaway container of it says whether the schema, the queues or the config need work, a
-  release that needs `setup:upgrade` takes a snapshot of the database, and cron and the consumers stop.
+- **The storefront is fully up until the window opens.** Before it, the image is pulled, cron and the
+  consumers stop, a throwaway container of the image says whether the schema, the queues or the config
+  need work, and a release that needs `setup:upgrade` takes a snapshot of the database.
+  - Cron and the consumers stop before that container starts, so the two never run at once. On a small
+    server, a cron run and that container together are the release's peak in memory and CPU.
+  - So they're off for longer than the window: from the stop, through the check and any snapshot, until
+    after the release is public. Messages wait in their queues. Cron jobs that fall due meanwhile run
+    once cron is back, unless they're older than their group's schedule lifetime (15 minutes by
+    default): Magento marks those missed.
+
   A queue the code declares that RabbitMQ doesn't have yet (`queue:config:status`) needs `setup:upgrade`
   as much as a schema change does: nothing else declares queues, and RabbitMQ discards what Magento
   publishes for a queue that isn't there, without an error on Magento's side. `queue:config:status` is
@@ -276,7 +283,9 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
 
 ### When a release fails
 
-- **Before the window:** nothing has changed, and `bin/release` says why.
+- **Before the window:** nothing has changed, and `bin/release` says why. If cron and the consumers had
+  stopped, they start again first. If they don't come back, `bin/release` says so: fix the cause, then
+  `bin/start cron consumers`.
 - **In the window:** the image that was live goes back, in the same window, and `bin/release` fails
   naming the cause. A failed `--rollback` isn't undone.
 - **After the window:** the release is public, but cron or the consumers didn't become healthy on the new
