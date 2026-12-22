@@ -159,15 +159,6 @@ function buildConfig(): array
             'use_lua_on_gc' => '1',
         ],
     ];
-    // Preloaded ids are held in each worker's memory for its whole life. Only ids
-    // that change at deploy are safe to list: a worker serves any other id stale.
-    $preload = listOf(env('MAGENTO_PRELOAD_KEYS'));
-    if ($preload !== []) {
-        $defaultCache['backend_options']['preload_keys'] = array_map(
-            static fn(string $id): string => $prefix . $id,
-            $preload
-        );
-    }
 
     $fpc = env('FPC_BACKEND', 'varnish');
     if (!in_array($fpc, ['varnish', 'builtin'], true)) {
