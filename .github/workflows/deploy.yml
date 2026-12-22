@@ -25,6 +25,13 @@ on:
         description: the image to release, e.g. user/myshop:abc1234
         type: string
         required: true
+    secrets:
+      DEPLOY_SSH_KEY:
+        description: the deploy environment's; image.yml passes it by name
+        required: true
+      REGISTRY_TOKEN:
+        description: the deploy environment's, for a private image; image.yml passes it by name
+        required: false
   workflow_dispatch:
     inputs:
       environment:

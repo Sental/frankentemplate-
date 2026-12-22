@@ -17,8 +17,9 @@
 #                         HOOK_GITLINKS, MAGENTO_ROOT (default src), DEPLOY_DIR (default deploy)
 #   repository secret     COMPOSER_AUTH_JSON, if the shop has private Composer packages
 #   environments `staging` and `production`:
-#     variable            IMAGE, e.g. sental90/myshop (a private Docker Hub repository)
-#     secrets             DOCKERHUB_USERNAME, DOCKERHUB_TOKEN (read and write)
+#     variables           IMAGE, e.g. sental90/myshop (a private Docker Hub repository), and
+#                         DOCKERHUB_USERNAME
+#     secret              DOCKERHUB_TOKEN (read and write)
 name: image
 
 on:
@@ -125,8 +126,10 @@ jobs:
       group: image-${{ github.event_name == 'release' && 'production' || 'staging' }}
       cancel-in-progress: false
     outputs:
-      # The one tag this run pushed, e.g. user/myshop:abc1234.
-      image: ${{ fromJSON(steps.meta.outputs.json).tags[0] }}
+      # The one tag this run pushed, e.g. user/myshop:abc1234. The fallback is only for a job
+      # that failed before `meta` ran: fromJSON('') would add an error at the end of the job
+      # that buries the real one. That job has failed already, so deploy doesn't run.
+      image: ${{ fromJSON(steps.meta.outputs.json || '{"tags":[""]}').tags[0] }}
     steps:
       - uses: actions/checkout@v7
 
@@ -170,9 +173,11 @@ jobs:
           [ -n "$ref" ] || { echo "$DEPLOY_DIR/Dockerfile has no 'AS base-runtime-$PHP_VERSION' line: PHP $PHP_VERSION isn't supported." >&2; exit 1; }
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
+      # The username is a variable, not a secret: it's IMAGE's namespace, and GitHub drops a job
+      # output that contains a secret's value, so `image` would reach deploy empty.
       - uses: docker/login-action@v4
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # The shop's own labels (title, source, url, revision, created, version, ...), which
@@ -216,10 +221,16 @@ jobs:
           cache-from: type=registry,ref=${{ vars.IMAGE }}:buildcache
           cache-to: type=registry,ref=${{ vars.IMAGE }}:buildcache,mode=max
 
-  # The image just published goes live on its server.
+  # The image just published goes live on its server. A called workflow gets only the secrets
+  # its caller passes, even its own environment's: one that isn't passed is empty, with no error
+  # (GitHub's docs, "Reuse workflows"). Passed by name rather than `secrets: inherit`, so the
+  # deploy gets these two and none of the build's.
   deploy:
     needs: publish
     uses: ./.github/workflows/deploy.yml
     with:
       environment: ${{ github.event_name == 'release' && 'production-deploy' || 'staging-deploy' }}
       image: ${{ needs.publish.outputs.image }}
+    secrets:
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
