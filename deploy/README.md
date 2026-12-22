@@ -223,6 +223,15 @@ On a dev machine, what setup does depends on what it finds:
 - **After changing `.env`,** run `bin/start <service>`, which recreates the container with the new
   values. `bin/restart` keeps the old ones. On a server, the next release also brings every service up
   to date ([Releases](#releases)).
+  - **On a server, `bin/start app` (or `bin/start` with no service) leaves Varnish asking the old app.**
+    The recreated app can get a new address, and Varnish looks it up only when its VCL loads, so uncached
+    pages answer "Backend fetch failed" until the VCL is reloaded. `bin/release <the live image>` restarts
+    the app and reloads the VCL. To reload it by hand:
+    `n=reload_$(date +%s) && docker exec <project>-varnish varnishadm vcl.load "$n" /etc/varnish/stack/default.vcl && docker exec <project>-varnish varnishadm vcl.use "$n"`
+  - **A change that reaches Magento's config needs `bin/magento app:config:import`.** `env.php`'s
+    `system` section comes from `CRON_GROUPS`' minute lists, `SMTP_*`, `MAGENTO_BASE_URL` and the
+    Varnish settings. Changing one changes the config's hash, and Magento refuses pages until the import
+    runs. `bin/start` doesn't run it; `bin/release` does.
 - **Rendered files** (the Caddyfile, the VCL, the compose files) change only through `bin/render`, and
   `bin/start` renders. Caddy never notices a new Caddyfile by itself, so `bin/start` also reloads it.
 - **Worker threads and memory.** `FRANKENPHP_WEB_WORKERS`, `FRANKENPHP_STATIC_WORKERS` and
@@ -312,7 +321,8 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
   image, about 2 minutes after they started. `bin/release` fails with "… is live, but cron and the
   consumers didn't start". Nothing rolls back: the new image stays live, and Supervisor keeps retrying the
   failing programs. [Monitoring](#monitoring) says how to find which one and why. Fix the cause and run
-  `bin/start cron consumers`, or put the previous image back with `bin/release --rollback`.
+  `bin/start cron consumers`, or put the previous image back with `bin/release --rollback`: the release
+  was recorded the moment it went public, so `--rollback` puts back the image that was live before it.
 - **If going back fails too,** the store stays in the window: Varnish answers from its cache, nothing
   reaches the app, and cron and the consumers are stopped. `bin/release` prints that state, including
   whether maintenance mode is on. Fix the cause, then run `bin/release` with an image that works; it opens

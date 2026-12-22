@@ -35,7 +35,8 @@
 #   8. Maintenance off, if it was on. Varnish still keeps the public out.
 #   9. The smoke check, straight at the new app: what the public would get.
 #  10. The VCL is reloaded. It resolves the new container and drops the forced state:
-#      the release is public.
+#      the release is public. It's recorded for --rollback at once, so a step after the
+#      window that fails leaves the record right.
 # After the window: Varnish is purged; Varnish, Caddy and Dozzle are brought up to date
 # the same way (Varnish's cache is what answers in the window, and Caddy carries every
 # request); the public path through Caddy and Varnish is checked (a warning only); cron
@@ -529,8 +530,8 @@ recover() {
     step "putting $GO_BACK_TO back"
     release_status "$GO_BACK_TO" || die "putting $GO_BACK_TO back failed: $FAILED"
     window_work "$GO_BACK_TO" rollback || die "putting $GO_BACK_TO back failed: $FAILED"
-    after_window "$GO_BACK_TO"
     state_write "$GO_BACK_TO" ""
+    after_window "$GO_BACK_TO"
     hook_run "$GO_BACK_TO"
     die "the release of $failed failed: $why. $GO_BACK_TO is live again.${SERVICES_FAILED:+ Also: $SERVICES_FAILED}"
 }
@@ -573,12 +574,14 @@ window_open || { FAILED="Varnish's backend couldn't be forced sick (above)"; bef
 if ! window_work "$IMAGE" "$KIND"; then
     recover "$IMAGE"
 fi
-after_window "$IMAGE"
+# Recorded the moment it's public, before anything after the window can fail: --rollback,
+# the remedy for a failure there, reads this record.
 if [ "$KIND" = release ]; then
     state_write "$IMAGE" "$GO_BACK_TO"
 else
     state_write "$IMAGE" ""
 fi
+after_window "$IMAGE"
 if [ -n "$SNAPSHOT" ]; then
     snapshot_prune
 fi
