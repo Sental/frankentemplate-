@@ -103,7 +103,7 @@ cmd_sync() {
     "${rsync[@]}" >/dev/null || die "rsync failed (above)"
     info "synced. Rendering, then reloading Caddy."
     remote 'bin/render && bin/caddy-reload'
-    info "a changed compose file reaches a running service only when it's recreated: a release recreates the app, cron and the consumers, and bin/start <service> the others"
+    info "a changed compose file reaches the running services at the next release, which brings each one up to date, or with bin/start <service> on the server"
 }
 
 # registry_of IMAGE: the registry IMAGE comes from, or nothing for Docker Hub, whose address

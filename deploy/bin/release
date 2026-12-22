@@ -8,7 +8,9 @@
 #
 # Before the window, with the storefront fully up:
 #   1. The image is pulled unless it's on this host, and so is the one that's live, so
-#      a failed release can go back to it without a download. Varnish loads the
+#      a failed release can go back to it without a download. So are the other
+#      services' images this host doesn't have yet, and a new OpenSearch version's
+#      image is built, so the window isn't spent downloading. Varnish loads the
 #      rendered VCL as a check.
 #   2. Cron and the consumers stop. They stop before the throwaway container below
 #      starts, so the two never run at once: on a small server, a cron run and that
@@ -21,7 +23,9 @@
 #      resort if going back fails too.
 # The window. Varnish's backend is forced sick: Varnish answers everything it has
 # cached, up to 15 minutes past its TTL too (its grace), and nothing reaches the app.
-#   5. The app stops.
+#   5. The app stops. The data services (MariaDB, both Valkeys, RabbitMQ, OpenSearch)
+#      are brought up to date: Compose recreates each one whose definition or image
+#      changed, and leaves the rest running. Nothing uses them now.
 #   6. A throwaway container of the image, with Varnish purging off, runs
 #      maintenance:enable, setup:upgrade --safe-mode=1 and cache:flush when the schema
 #      or the queues change; app:config:import and cache:flush when only config does;
@@ -32,9 +36,11 @@
 #   9. The smoke check, straight at the new app: what the public would get.
 #  10. The VCL is reloaded. It resolves the new container and drops the forced state:
 #      the release is public.
-# After the window: Varnish is purged, the public path through Caddy and Varnish is
-# checked (a warning only), cron and the consumers start on the image, and
-# deploy/hooks/post-release.sh runs.
+# After the window: Varnish is purged; Varnish, Caddy and Dozzle are brought up to date
+# the same way (Varnish's cache is what answers in the window, and Caddy carries every
+# request); the public path through Caddy and Varnish is checked (a warning only); cron
+# and the consumers start on the image; and deploy/hooks/post-release.sh runs. If
+# Varnish, Caddy or Dozzle didn't come up, bin/release fails once the rest is done.
 #
 # A step from 1 to 4 that fails stops the release, and nothing has changed: from step 2
 # on, cron and the consumers start again first. If a step from 5 to 10 fails, the image
@@ -46,6 +52,8 @@
 # release dropped comes back from the safe-mode dumps in var/, while what it added
 # stays, and so do its data patches. Every write since the release is kept. It takes no
 # snapshot, and a rollback that fails isn't undone: bin/release stops and says why.
+# A rollback, and a release that goes back, put back the app only: a service brought up
+# to date stays on its new version.
 # shellcheck source=_lib.sh
 . "$(dirname "$0")/_lib.sh"
 
@@ -82,6 +90,11 @@ APP=$(app_service)
 CRON=$(service cron)
 CONSUMERS=$(service consumers)
 VARNISH=$(service varnish)
+# The services every release brings up to date (deploy/README.md, "Releases"). The data
+# services go inside the window, while nothing uses them: the app, cron and the
+# consumers are stopped. Varnish, Caddy and Dozzle go after it.
+SERVICES_IN_WINDOW=("$(service mariadb)" "$(service valkey-session)" "$(service valkey-cache)" "$(service rabbitmq)" "$(service opensearch)")
+SERVICES_AFTER=("$VARNISH" "$(service caddy)" "$(service dozzle)")
 DATA_DIR=$(env_get DATA_DIR "$STACK_ROOT/data")
 STATE_DIR="$STACK_ROOT/.stack/release"
 STATE_FILE="$STATE_DIR/last"
@@ -100,6 +113,9 @@ NEED_CONFIG=0
 SNAPSHOT=
 SNAPSHOT_AT=
 FAILED=
+# Set when Varnish, Caddy or Dozzle didn't come up after the window. bin/release fails
+# with it once the release is recorded and the hook has run.
+SERVICES_FAILED=
 
 install -d "$STATE_DIR"
 exec 9> "$STATE_DIR/lock"
@@ -390,6 +406,38 @@ vcl_check() {
         || warn "the check's VCL $name wasn't discarded: varnishadm vcl.discard $name"
 }
 
+# services_images_ensure: before the window, the images of SERVICES_IN_WINDOW and
+# SERVICES_AFTER that this host doesn't have. A new OpenSearch version is built, as setup
+# builds it; any other new tag is pulled. A tag that's here already isn't pulled again,
+# even one that moves (MARIADB_TAG=11.4): a service changes when its tag does, not when
+# the registry's copy does. `config --images` also lists the images of the services
+# these depend on, which are here already.
+services_images_ensure() {
+    local opensearch images img
+    local -a list
+    opensearch=$(compose config --images "$(service opensearch)") || return 1
+    if ! docker image inspect "$opensearch" >/dev/null 2>&1; then
+        step "building $opensearch"
+        compose build "$(service opensearch)" || return 1
+    fi
+    images=$(compose config --images "${SERVICES_IN_WINDOW[@]}" "${SERVICES_AFTER[@]}") || return 1
+    mapfile -t list < <(sort -u <<< "$images")
+    for img in "${list[@]}"; do
+        if ! docker image inspect "$img" >/dev/null 2>&1; then
+            step "pulling $img"
+            docker pull "$img" || return 1
+        fi
+    done
+}
+
+# services_up SERVICE...: brings each SERVICE up to date. Compose recreates the ones
+# whose definition (the compose files, .env) or image changed, says which, and leaves
+# the rest running.
+services_up() {
+    step "bringing $* up to date"
+    compose up -d --wait --no-deps "$@"
+}
+
 # window_work IMAGE KIND: steps 5 to 10. KIND is release or rollback; a rollback's
 # setup:upgrade also restores what the last release dropped. Returns non-zero with
 # FAILED saying why, leaving the window open.
@@ -398,6 +446,8 @@ window_work() {
     [ "$kind" = rollback ] && restore=" --data-restore=1"
     step "stopping $APP"
     compose stop "$APP" || { FAILED="$APP didn't stop"; return 1; }
+    services_up "${SERVICES_IN_WINDOW[@]}" \
+        || { FAILED="the data services didn't all come up to date and healthy (above; bin/status shows which). A service's earlier version comes back by setting its tag in .env"; return 1; }
     if [ "$NEED_UPGRADE" = 1 ]; then
         MAINT_ON=1
         script="php bin/magento maintenance:enable && php bin/magento setup:upgrade --keep-generated --safe-mode=1$restore --no-interaction && php bin/magento cache:flush"
@@ -432,6 +482,10 @@ after_window() {
     step "purging Varnish: everything in it came from the image before"
     vadm_q "ban req.url ~ /" \
         || warn "the Varnish purge failed: pages cached before the release are served until they expire. bin/cache-flush purges them."
+    if ! services_up "${SERVICES_AFTER[@]}"; then
+        SERVICES_FAILED="${SERVICES_AFTER[*]} didn't all come up to date and healthy (above), so the public path may be down. bin/status shows which; fix the cause, then bin/start <service>"
+        warn "$SERVICES_FAILED"
+    fi
     smoke_server
     background_start || die "$image is live, but cron and the consumers didn't start (above)"
 }
@@ -478,7 +532,7 @@ recover() {
     after_window "$GO_BACK_TO"
     state_write "$GO_BACK_TO" ""
     hook_run "$GO_BACK_TO"
-    die "the release of $failed failed: $why. $GO_BACK_TO is live again."
+    die "the release of $failed failed: $why. $GO_BACK_TO is live again.${SERVICES_FAILED:+ Also: $SERVICES_FAILED}"
 }
 
 # -----------------------------------------------------------------------------
@@ -507,6 +561,7 @@ if [ -n "$GO_BACK_TO" ]; then
     image_ensure "$GO_BACK_TO"
 fi
 oneoff_image_check "$IMAGE"
+services_images_ensure || die "the services' images couldn't all be pulled or built (above). Nothing has changed."
 vcl_check
 
 background_stop || { FAILED="cron and the consumers didn't stop (above)"; before_window_failed; }
@@ -528,4 +583,5 @@ if [ -n "$SNAPSHOT" ]; then
     snapshot_prune
 fi
 hook_run "$IMAGE"
+[ -z "$SERVICES_FAILED" ] || die "$IMAGE is live on $APP, but $SERVICES_FAILED"
 info "$IMAGE is live on $APP"

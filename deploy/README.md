@@ -88,10 +88,14 @@ repository's owner), and `base.name` names the dated runtime image it was built 
    | Repository variable | `LOCALES`, `SCD_JOBS` | optional; default `en_US` and `1` |
    | Repository variable | `MAGENTO_ROOT`, `DEPLOY_DIR` | optional; default `src` and `deploy`. Use `.` and `deploy` when `deploy/` sits inside the Magento repository. |
    | Repository secret | `COMPOSER_AUTH_JSON` | recommended: the contents of an `auth.json` with a GitHub token, plus any private packages' credentials (see below). Repository-level, so pull request builds can use it too; a pull request from a fork gets no secrets. |
-   | Environment `staging` | variable `IMAGE`, secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` | deployment branches: `staging` only |
+   | Environment `staging` | variables `IMAGE` and `DOCKERHUB_USERNAME`, secret `DOCKERHUB_TOKEN` | deployment branches: `staging` only |
    | Environment `production` | the same three | deployment branches and tags: your release tags (for example the tag rule `v*`). A release runs on its tag, not on a branch, so a branch-only rule refuses it. |
 
    An environment can also override any repository variable.
+
+   **Why the Docker Hub username is a variable:** it's the namespace in the image's name, and GitHub
+   drops a job output that contains a secret's value. As a secret, it would stop the image's name
+   reaching the deploy.
 
    **Why a GitHub token, even with no private packages:** many Composer packages are downloaded from
    GitHub. Without a token Composer downloads them anonymously, which GitHub rate-limits, and during an
@@ -217,7 +221,8 @@ On a dev machine, what setup does depends on what it finds:
   container starts. So an edit to `env.php` lasts until the next restart, and so do
   `bin/magento cache:enable/disable` and `config:set --lock-env`.
 - **After changing `.env`,** run `bin/start <service>`, which recreates the container with the new
-  values. `bin/restart` keeps the old ones.
+  values. `bin/restart` keeps the old ones. On a server, the next release also brings every service up
+  to date ([Releases](#releases)).
 - **Rendered files** (the Caddyfile, the VCL, the compose files) change only through `bin/render`, and
   `bin/start` renders. Caddy never notices a new Caddyfile by itself, so `bin/start` also reloads it.
 - **Worker threads and memory.** `FRANKENPHP_WEB_WORKERS`, `FRANKENPHP_STATIC_WORKERS` and
@@ -256,9 +261,24 @@ one on the new image. The comment at the top of `deploy/bin/release` lists every
 - **In the window, Varnish answers from its cache only.** Its backend is forced sick, so it serves every
   page it has cached, including pages up to 15 minutes past their TTL (its grace). Everything else
   fails: uncached pages, pages further past their TTL, the cart, checkout and the admin. The window
-  covers stopping the app, the throwaway container's work (`setup:upgrade` when the schema or the queues
-  change, otherwise a cache flush), the new app's boot, the smoke check and a VCL reload. `bin/release`
-  prints how long it lasted.
+  covers stopping the app, bringing the data services up to date (below), the throwaway container's
+  work (`setup:upgrade` when the schema or the queues change, otherwise a cache flush), the new app's
+  boot, the smoke check and a VCL reload. `bin/release` prints how long it lasted.
+- **Every release brings the other services up to date.** Compose recreates each one whose definition
+  (the compose files, `.env`) or image changed, says which, and leaves the rest running. So a Renovate
+  update of a service's tag, or a change to its settings in `.env`, reaches it at the next release.
+  - **The data services** (MariaDB, both Valkeys, RabbitMQ, OpenSearch) go inside the window, after the
+    app stops: nothing uses them then, and the new app boots and is checked against them. Each one
+    recreated adds its restart to the window.
+  - **Varnish, Caddy and Dozzle** go after the window, with Varnish's purge: Varnish's cache is what
+    answers in the window, and Caddy carries every request. Each one recreated is a blip of a few
+    seconds. If one doesn't come up, `bin/release` fails once the rest is done, naming them.
+  - **Their new images are pulled, and a new OpenSearch version is built, before the window.** An image
+    already on the server isn't pulled again, even for a tag that moves (`MARIADB_TAG=11.4`): a service
+    changes when its tag does, not when the registry's copy does.
+  - **A rollback puts back the app only,** and so does a release that goes back. A service stays on its
+    new version; to go back, set its tag in `.env` and release again. Renovate holds the data services'
+    major versions for approval on its Dependency Dashboard.
 - **A release that needs `setup:upgrade` keeps the window open for the whole of it.** That
   includes every module's recurring scripts, which run whatever the release changed:
   - `Magento_Indexer` recreates the database triggers of every indexer on "Update by Schedule".
@@ -321,8 +341,9 @@ Both run `deploy/ci/deploy.sh`, which also works by hand with the same settings 
 
 - **The sync compares content** (rsync's checksum), so a file edited by hand on the server counts as a
   difference. It deletes from the server's `deploy/` whatever the commit doesn't have, and the job log
-  lists every change before it's made. A changed compose file reaches a running service only when it's
-  recreated: a release recreates the app, cron and the consumers, and `bin/start <service>` the others.
+  lists every change before it's made. A changed compose file reaches the running services at the
+  release, which brings each one up to date ([Releases](#releases)). After a sync alone, `bin/start
+  <service>` does it.
 - **The release survives a dropped connection.** It runs under `nohup` on the server while CI follows its
   log, so if the connection drops, the release carries on rather than stopping in its window. The log
   stays in `.stack/release/ci-<run id>-<attempt>.log`.
