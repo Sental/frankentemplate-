@@ -117,8 +117,20 @@ env_import_lines() {
 # env_import_env_php IMAGE FILE: --from-env-php. It takes over an existing store's
 # immutable values. They must be copied, never regenerated: a new crypt key makes
 # every encrypted config value unreadable.
+#
+# The cache state comes too: a type env.php has off stays off. One turned off for
+# debugging and forgotten would stay off with nobody noticing, so it's said here and
+# again at the end of setup (ENV_PHP_CACHE_WARNING), when this part has scrolled away.
+ENV_PHP_CACHE_WARNING=""
 env_import_env_php() {
-    local image=$1 file=$2
+    local image=$1 file=$2 lines disabled
     [ -f "$file" ] || die "--from-env-php: no such file: $file"
-    env_read_env_php "$image" "$file" | env_import_lines
+    lines=$(env_read_env_php "$image" "$file") \
+        || die "--from-env-php: couldn't read $file (above). Nothing was taken into .env."
+    printf '%s\n' "$lines" | env_import_lines
+    disabled=$(printf '%s\n' "$lines" | awk -F'\t' '$1 == "MAGENTO_CACHE_DISABLED" { print $2 }' | base64 -d)
+    if [ -n "$disabled" ]; then
+        ENV_PHP_CACHE_WARNING="$file has these cache types off: $disabled. setup copied that into .env as MAGENTO_CACHE_DISABLED, so they stay off here too. If that isn't meant: once setup is done, empty MAGENTO_CACHE_DISABLED in .env, then run bin/start (dev) or bin/release <the live image> (server)."
+        warn "$ENV_PHP_CACHE_WARNING"
+    fi
 }

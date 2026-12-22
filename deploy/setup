@@ -615,3 +615,6 @@ case "$MODE" in
     dev)    setup_dev ;;
     server) setup_server ;;
 esac
+
+# Said again last: the import's own warning scrolled away long ago (lib/env.sh).
+[ -z "$ENV_PHP_CACHE_WARNING" ] || warn "$ENV_PHP_CACHE_WARNING"
