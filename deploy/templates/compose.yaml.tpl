@@ -186,7 +186,7 @@ services:
   # MariaDB
   # ---------------------------------------------------------------------------
   {{PROJECT}}-mariadb:
-    image: mariadb:${MARIADB_TAG:-12.3.3}
+    image: mariadb:${MARIADB_TAG:-12.3.4}
     container_name: {{PROJECT}}-mariadb
     restart: unless-stopped
     # Without an init, the entrypoint and then mariadbd are PID 1, and a stop that arrives
