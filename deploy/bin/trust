@@ -3,11 +3,17 @@
 # Makes the Windows browser reach and trust the dev stack, behind one UAC prompt:
 #   - adds a marked block to the Windows hosts file mapping STORE_DOMAIN and the
 #     tool subdomains to 127.0.0.1. The block is replaced on every run, never
-#     duplicated, and nothing outside it is touched.
+#     duplicated, and nothing outside it is touched. A start marker with no end
+#     marker is removed alone, with a warning, and the lines after it stay. The new
+#     file replaces the old one in a single step (File.Replace), the old one stays
+#     beside it as hosts.stack-<project>.bak, and an empty hosts file is refused,
+#     not rewritten.
 #   - imports Caddy's local root CA into Windows' LocalMachine\Root store, skipped
 #     if that exact certificate is already there.
-# If UAC is declined, or this isn't WSL, it prints the lines and commands to apply
-# by hand.
+# Afterwards it checks that the block and the CA are there and that every line from
+# outside the block is still in the file. If UAC is declined, this isn't WSL, or a
+# check fails, it prints the elevated script's error, if any, and the lines and
+# commands to apply by hand.
 #
 # Firefox keeps its own certificate store. Set security.enterprise_roots.enabled to
 # true in about:config so it trusts Windows' store.
@@ -55,26 +61,83 @@ win_tmp=$(powershell.exe -NoProfile -NonInteractive -Command '[System.IO.Path]::
 wsl_tmp=$(wslpath -u "$win_tmp")
 cert_win="${win_tmp}stack-${project}-root.crt"
 script_win="${win_tmp}stack-${project}-trust.ps1"
+log_win="${win_tmp}stack-${project}-trust.log"
+log_wsl="$wsl_tmp/stack-${project}-trust.log"
+warn_win="${win_tmp}stack-${project}-trust.warnings"
+warn_wsl="$wsl_tmp/stack-${project}-trust.warnings"
+hosts_wsl=/mnt/c/Windows/System32/drivers/etc/hosts
 cp "$work/root.crt" "$wsl_tmp/stack-${project}-root.crt"
+rm -f "$log_wsl" "$warn_wsl"
+# What the hosts file held before the run, for the check afterwards.
+cp "$hosts_wsl" "$work/hosts.before" || die "couldn't read the Windows hosts file ($hosts_wsl)"
 
 cat > "$wsl_tmp/stack-${project}-trust.ps1" <<EOF
 \$ErrorActionPreference = 'Stop'
-\$hostsPath = Join-Path \$env:SystemRoot 'System32\\drivers\\etc\\hosts'
-\$begin = '$begin'
-\$end = '$end'
-\$kept = New-Object System.Collections.Generic.List[string]
-\$inside = \$false
-foreach (\$line in @(Get-Content -LiteralPath \$hostsPath)) {
-    if (\$line -eq \$begin) { \$inside = \$true; continue }
-    if (\$line -eq \$end) { \$inside = \$false; continue }
-    if (-not \$inside) { \$kept.Add(\$line) }
-}
-\$kept.Add(\$begin)
-\$kept.Add('$hosts_line')
-\$kept.Add(\$end)
-Set-Content -LiteralPath \$hostsPath -Value \$kept -Encoding ASCII
-if (-not (Test-Path 'Cert:\\LocalMachine\\Root\\$thumb')) {
-    Import-Certificate -FilePath '$cert_win' -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null
+try {
+    \$hostsPath = Join-Path \$env:SystemRoot 'System32\\drivers\\etc\\hosts'
+    \$backupPath = \$hostsPath + '.stack-$project.bak'
+    \$tmpPath = \$hostsPath + '.stack-$project.tmp'
+    \$begin = '$begin'
+    \$end = '$end'
+    \$read = @(Get-Content -LiteralPath \$hostsPath)
+    if (\$read.Count -eq 0) {
+        throw "\$hostsPath is empty, so nothing was written. Restore it first: the file the last run replaced is \$backupPath."
+    }
+    # A start marker with no end marker before the next start marker or the end of the
+    # file is dropped alone, and the lines after it stay.
+    \$kept = New-Object System.Collections.Generic.List[string]
+    \$held = New-Object System.Collections.Generic.List[string]
+    \$warnings = New-Object System.Collections.Generic.List[string]
+    \$unclosed = 'Line {0} of the hosts file was a start marker with no end marker after it. bin/trust removed that line alone and kept the {1} lines after it: check them for an old copy of the block. The file before the repair is {2}.'
+    \$inside = \$false
+    \$number = 0
+    \$startedAt = 0
+    foreach (\$line in \$read) {
+        \$number++
+        if (\$line -eq \$begin) {
+            if (\$inside) {
+                \$warnings.Add((\$unclosed -f \$startedAt, \$held.Count, \$backupPath))
+                \$kept.AddRange(\$held)
+            }
+            \$held.Clear()
+            \$inside = \$true
+            \$startedAt = \$number
+            continue
+        }
+        if (\$line -eq \$end) { \$held.Clear(); \$inside = \$false; continue }
+        if (\$inside) { \$held.Add(\$line) } else { \$kept.Add(\$line) }
+    }
+    if (\$inside) {
+        \$warnings.Add((\$unclosed -f \$startedAt, \$held.Count, \$backupPath))
+        \$kept.AddRange(\$held)
+    }
+    if (\$warnings.Count -gt 0) {
+        Set-Content -LiteralPath '$warn_win' -Value \$warnings -Encoding ASCII
+    }
+    \$kept.Add(\$begin)
+    \$kept.Add('$hosts_line')
+    \$kept.Add(\$end)
+    Copy-Item -LiteralPath \$hostsPath -Destination \$backupPath -Force
+    Set-Content -LiteralPath \$tmpPath -Value \$kept -Encoding ASCII
+    try {
+        [System.IO.File]::Replace(\$tmpPath, \$hostsPath, \$backupPath)
+    } catch {
+        # ReplaceFile can fail after it renamed the old file to the backup name
+        # (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), which leaves no hosts file.
+        \$replaceError = \$_
+        if (-not (Test-Path -LiteralPath \$hostsPath)) {
+            try { Move-Item -LiteralPath \$backupPath -Destination \$hostsPath }
+            catch { throw "\$replaceError Moving \$backupPath back to \$hostsPath failed too: \$_" }
+        }
+        throw \$replaceError
+    }
+    if (-not (Test-Path 'Cert:\\LocalMachine\\Root\\$thumb')) {
+        Import-Certificate -FilePath '$cert_win' -CertStoreLocation Cert:\\LocalMachine\\Root | Out-Null
+    }
+} catch {
+    # The elevated window closes when the script ends, so the error goes to a file bin/trust prints.
+    \$_ | Out-String | Set-Content -LiteralPath '$log_win' -Encoding ASCII
+    exit 1
 }
 EOF
 
@@ -84,13 +147,49 @@ if ! powershell.exe -NoProfile -NonInteractive -Command \
     warn "elevation was declined or failed"
     manual
 fi
-rm -f "$wsl_tmp/stack-${project}-trust.ps1" "$wsl_tmp/stack-${project}-root.crt"
 
 # Check the result, rather than trusting the exit status of an elevated process we
 # can't see into.
 ok=1
-if ! grep -qF "$hosts_line" /mnt/c/Windows/System32/drivers/etc/hosts 2>/dev/null; then
+if [ -s "$warn_wsl" ]; then
+    warn "the hosts file needed a repair:"
+    tr -d '\r' < "$warn_wsl" >&2
+fi
+if [ -s "$log_wsl" ]; then
+    warn "the elevated script stopped with this error:"
+    tr -d '\r' < "$log_wsl" >&2
+    ok=0
+fi
+rm -f "$wsl_tmp/stack-${project}-trust.ps1" "$wsl_tmp/stack-${project}-root.crt" "$log_wsl" "$warn_wsl"
+if ! grep -qF "$hosts_line" "$hosts_wsl" 2>/dev/null; then
     warn "the hosts block isn't in the Windows hosts file"
+    ok=0
+fi
+# A block is the lines between a start marker and the next end marker. The lines after
+# a start marker with no end marker before the next start marker or the end of the file
+# are outside any block, so they must still be there. Markers compare without case, as
+# PowerShell's -eq does. The elevated script reads a UTF-16 or UTF-8 BOM file as text and
+# writes ASCII, so the copy from before the run is converted to plain text first.
+missing=$(
+    case "$(head -c 3 "$work/hosts.before" | od -An -tx1 | tr -d ' \n')" in
+        efbbbf) tail -c +4 "$work/hosts.before" ;;
+        fffe*|feff*) iconv -f UTF-16 -t UTF-8 "$work/hosts.before" ;;
+        *) cat "$work/hosts.before" ;;
+    esac > "$work/hosts.before.txt" &&
+    awk -v b="$begin" -v e="$end" '
+        function outside(i) { for (i = 1; i <= n; i++) if (!(held[i] in now)) print "    " held[i]; n = 0 }
+        { sub(/\r$/, "") }
+        FILENAME == ARGV[1] { now[$0] = 1; next }
+        tolower($0) == tolower(b) { if (inside) outside(); inside = 1; n = 0; next }
+        tolower($0) == tolower(e) { inside = 0; n = 0; next }
+        inside { held[++n] = $0; next }
+        !($0 in now) { print "    " $0 }
+        END { if (inside) outside() }
+    ' "$hosts_wsl" "$work/hosts.before.txt"
+) || { warn "couldn't compare the hosts file with its state before the run"; ok=0; }
+if [ -n "$missing" ]; then
+    warn "these lines were in the Windows hosts file before the run and aren't now (the file before the run is C:\\Windows\\System32\\drivers\\etc\\hosts.stack-$project.bak):"
+    printf '%s\n' "$missing" >&2
     ok=0
 fi
 present=$(powershell.exe -NoProfile -NonInteractive -Command "Test-Path 'Cert:\\LocalMachine\\Root\\$thumb'" | tr -d '\r')
