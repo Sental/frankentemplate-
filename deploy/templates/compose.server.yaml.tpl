@@ -144,7 +144,7 @@ services:
   # Shell and actions (start, stop, remove containers) are off, set here so a change of
   # Dozzle's defaults can't turn them on.
   {{PROJECT}}-dozzle:
-    image: amir20/dozzle:${DOZZLE_TAG:-v11.6.5}
+    image: amir20/dozzle:${DOZZLE_TAG:-v11.6.7}
     container_name: {{PROJECT}}-dozzle
     restart: unless-stopped
     # Killed at its cap, Dozzle can't alert about itself: Docker restarts it, silently.
