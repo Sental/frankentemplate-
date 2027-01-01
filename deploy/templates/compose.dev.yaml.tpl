@@ -159,7 +159,7 @@ services:
       - backend
 
   {{PROJECT}}-mailpit:
-    image: axllent/mailpit:${MAILPIT_TAG:-v1.35.1}
+    image: axllent/mailpit:${MAILPIT_TAG:-v1.35.2}
     container_name: {{PROJECT}}-mailpit
     restart: unless-stopped
     logging: *logging
