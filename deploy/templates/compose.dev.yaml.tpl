@@ -141,7 +141,7 @@ services:
     network_mode: none
 
   {{PROJECT}}-dozzle:
-    image: amir20/dozzle:${DOZZLE_TAG:-v11.6.7}
+    image: amir20/dozzle:${DOZZLE_TAG:-v11.7.1}
     container_name: {{PROJECT}}-dozzle
     restart: unless-stopped
     logging: *logging
